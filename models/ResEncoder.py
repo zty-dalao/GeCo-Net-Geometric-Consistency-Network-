@@ -304,7 +304,14 @@ class ResEncoder(nn.Module):
         self.latent_list = latent_list
         self.poses = poses
         
-    def queryfeature(self, xyz,):
+    # 原始代码：
+    # def queryfeature(self, xyz,):
+
+    '''
+    这是为 QuaternionGlobalSetMixer 新增的代码。
+    return_geometry=False 时保持原始接口；设置为 True 时额外返回几何编码。
+    '''
+    def queryfeature(self, xyz, return_geometry=False):
         # key component of our method: feature back projection
         # xyz in world coords [N, 3]。N个3D 世界坐标点。
         N = xyz.shape[0]
@@ -338,6 +345,31 @@ class ResEncoder(nn.Module):
         u_proj = 2 * (u_proj / W) - 1  # data range [0, W-1] --> [0, 1] --> [-1, 1]
         v_proj = 2 * (v_proj / H) - 1  # data range [0, H-1] --> [0, 1] --> [-1, 1]
 
+        # 原始代码：这里只构造 grid_sample 所需的二维采样坐标，未保留几何编码。
+        # uv = torch.cat([u_proj.unsqueeze(-1), v_proj.unsqueeze(-1)], dim=-1).unsqueeze(2)
+
+        '''
+        这是为 QuaternionGlobalSetMixer 新增的代码。
+        几何通道与 grid_sample 使用同一套 [-1, 1] 坐标约定：
+            geometry[0] = 归一化探测器横坐标 u_proj
+            geometry[1] = 归一化探测器纵坐标 v_proj
+            geometry[2] = 当前视角旋转角的 sin(theta)
+            geometry[3] = 当前视角旋转角的 cos(theta)
+
+        当前数据集的旋转中心默认为世界坐标原点，因此可以由 source 的
+        x/y 坐标计算 PrimaryAngle。geometry 的形状为 [nviews, 4, npoints]。
+        '''
+        theta = torch.atan2(sources[..., 1], sources[..., 0])
+        geometry = torch.stack(
+            [
+                u_proj,
+                v_proj,
+                torch.sin(theta),
+                torch.cos(theta),
+            ],
+            dim=1,
+        )
+
         uv = torch.cat([u_proj.unsqueeze(-1), v_proj.unsqueeze(-1)], dim=-1).unsqueeze(2) # [nviews, N, 1, 2]
 
         '''多尺度特征采样'''
@@ -349,4 +381,15 @@ class ResEncoder(nn.Module):
             sample_grid = uv.to(dtype=latent.dtype)
             feature_list.append(F.grid_sample(latent, sample_grid, align_corners=True, mode='bilinear', padding_mode='zeros',))
         feature = torch.cat(feature_list, dim=1)# 有尺度按通道拼接 → C_total = 16(conv1)+16+32+64+128 = 256，正好等于配置里的 latent_size=256
-        return feature[:,:,:,0]                 # 最终返回 [nviews, 256, N]：每个点 n 在视角 v 下，从多尺度特征图采到的 256 维特征向量。
+        # 原始代码：
+        # return feature[:,:,:,0]
+
+        '''
+        这是为 QuaternionGlobalSetMixer 新增的返回逻辑。
+        默认仍然只返回原始 latent，保证现有 model.py、evaluate.py 等调用兼容；
+        当 return_geometry=True 时，额外返回与 latent 对齐的几何编码。
+        '''
+        feature = feature[:, :, :, 0]       # [nviews, 256, N]
+        if return_geometry:
+            return feature, geometry
+        return feature

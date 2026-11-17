@@ -12,7 +12,41 @@ def parse_args():
     parser.add_argument("--angle_sampling", type=str, default="uniform", help="angle sampling strategy | uniform | random")
     parser.add_argument("--expnorm", action="store_false", help="Whether to use exponential projection normalization") 
     parser.add_argument("--train_scale", type=int, default=4, help="set downsampling scale manually during training stage")
-    parser.add_argument("--fusion", type=str, default='ada', help="multi-view feature fusing strategy")
+    # 原始代码：
+    # parser.add_argument("--fusion", type=str, default='ada', help="multi-view feature fusing strategy")
+
+    '''
+    这是为 QuaternionGlobalSetMixer 新增的参数解析代码。
+    fusion 控制 aggregator 的使用方式：ada、qglobal 或 parallel。
+    '''
+    parser.add_argument(
+        "--fusion",
+        type=str,
+        default='ada',
+        choices=[
+            'local', 'meanmlp', 'varmlp',
+            'ada', 'max', 'mean',
+            'qglobal', 'parallel'
+        ],
+        help="multi-view feature fusing strategy",
+    )
+    parser.add_argument(
+        "--qglobal_geometry_channels",
+        type=int,
+        default=4,
+        help="number of geometry channels for QuaternionGlobalSetMixer",
+    )
+    parser.add_argument(
+        "--qglobal_mix_channels",
+        action="store_true",
+        help="enable optional cross-quaternion-channel mixing",
+    )
+    parser.add_argument(
+        "--qglobal_lambda",
+        type=float,
+        default=1.0,
+        help="residual weight of the quaternion branch in parallel mode",
+    )
     parser.add_argument("--name", "-n", type=str, default='SVCT_train', help="experiment name")
     parser.add_argument("--logs_path", type=str, default="train/logs", help="logs output directory",)
     parser.add_argument("--checkpoints_path",type=str,default="train/checkpoints",help="checkpoints output directory",)
@@ -38,6 +72,17 @@ def parse_args():
     if args.train_scale!=0:
         conf.put("model.SRGAN.generator.scale", args.train_scale)   # 如果命令行指定了 --train_scale（且不为0），则覆盖配置文件里生成器（Generator）的上采样倍数
     conf.put("model.fusion", args.fusion)
+
+    # 原始代码：这里只把 fusion 写入配置，没有 qglobal 参数。
+
+    '''
+    这是为 QuaternionGlobalSetMixer 新增的配置传递代码。
+    命令行参数会写入 model.qglobal，models/model.py 会读取这些值。
+    '''
+    conf.put("model.qglobal.geometry_channels", args.qglobal_geometry_channels)
+    conf.put("model.qglobal.mix_channels", args.qglobal_mix_channels)
+    conf.put("model.qglobal.lambda", args.qglobal_lambda)
+
     conf.put("train.G_loss.gd1_lambda", args.gd1_lambda)
     conf.put("train.G_loss.mse_lambda_2d", args.mse_lambda_2d)
 

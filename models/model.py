@@ -4,6 +4,8 @@ import torch.nn as nn
 from models.ResEncoder import ResEncoder
 from models.SRGAN import generator
 from models.aggregator import adafusor, localfusor, meanfusor, varfusor
+'''导入四元数aggregate'''
+from submodel.quaternion_global_relation import QuaternionGlobalSetMixer
 
 # Main Model
 class model(nn.Module):
@@ -17,15 +19,57 @@ class model(nn.Module):
         self.encoder = ResEncoder(self.encoder_conf).to(device)
         self.decoder = generator(self.decoder_conf).to(device)
 
+        # 原始代码：根据 fusion 选择一个传统实值 aggregator。
+        # self.aggregator_conf = model_conf['aggregator']
+        # if self.fusion == 'local':
+        #     self.aggregator = localfusor(self.aggregator_conf).to(device)
+        # if self.fusion == 'meanmlp':
+        #     self.aggregator = meanfusor(self.aggregator_conf).to(device)
+        # if self.fusion == 'varmlp':
+        #     self.aggregator = varfusor(self.aggregator_conf).to(device)
+        # if self.fusion == 'ada':
+        #     self.aggregator = adafusor(self.aggregator_conf).to(device)
+
+        '''
+        这是为 QuaternionGlobalSetMixer 新增的代码。
+
+        fusion 支持以下模式：
+            ada     ：只使用原始 adafusor；
+            qglobal  ：只使用 O(V) 四元数全局关系聚合器；
+            parallel ：原始 adafusor 与四元数聚合器并行，再做残差融合。
+
+        默认参数保持与当前项目兼容；如果配置文件中没有 qglobal 配置，
+        则使用 geometry_channels=4、lambda=1.0、mix_channels=False。
+        '''
         self.aggregator_conf = model_conf['aggregator']
+        self.aggregator = None
+        self.qglobal_aggregator = None
+
         if self.fusion == 'local':
             self.aggregator = localfusor(self.aggregator_conf).to(device)
-        if self.fusion == 'meanmlp':
+        elif self.fusion == 'meanmlp':
             self.aggregator = meanfusor(self.aggregator_conf).to(device)
-        if self.fusion == 'varmlp':
+        elif self.fusion == 'varmlp':
             self.aggregator = varfusor(self.aggregator_conf).to(device)
-        if self.fusion == 'ada':
+        elif self.fusion in ('ada', 'parallel'):
             self.aggregator = adafusor(self.aggregator_conf).to(device)
+
+        qglobal_conf = model_conf.get('qglobal', None)
+        if qglobal_conf is None:
+            qglobal_geometry_channels = 4
+            qglobal_mix_channels = False
+            self.qglobal_lambda = 1.0
+        else:
+            qglobal_geometry_channels = qglobal_conf.get('geometry_channels', 4)
+            qglobal_mix_channels = qglobal_conf.get('mix_channels', False)
+            self.qglobal_lambda = qglobal_conf.get('lambda', 1.0)
+
+        if self.fusion in ('qglobal', 'parallel'):
+            self.qglobal_aggregator = QuaternionGlobalSetMixer(
+                feature_channels=self.aggregator_conf.latent_size,
+                geometry_channels=qglobal_geometry_channels,
+                mix_channels=qglobal_mix_channels,
+            ).to(device)
 
         if self.last_layer.act == 'ReLU':
             self.last_layer_act = nn.ReLU(inplace=True)
@@ -39,14 +83,48 @@ class model(nn.Module):
         pnts_split = torch.split(points, point_chunk_size)          # 分块省显存
         h = []
         for pnts in pnts_split:
+            # 原始代码：
+            # with torch.autocast(device_type=xyz_world.device.type, enabled=False):
+            #     latent = self.encoder.queryfeature(pnts)
+
+            '''
+            这是为 QuaternionGlobalSetMixer 新增的代码。
+            qglobal/parallel 模式需要 queryfeature 同时返回：
+                latent:   [nviews, C, npoints]
+                geometry: [nviews, 4, npoints]
+            其它模式继续使用原始的 latent 返回值。
+            几何投影、grid_sample 和坐标计算仍保持 FP32。
+            '''
+            need_geometry = self.fusion in ('qglobal', 'parallel')
             with torch.autocast(device_type=xyz_world.device.type, enabled=False):
-                latent = self.encoder.queryfeature(pnts)             # 几何投影、grid_sample 和坐标相关计算保持 FP32
+                query_result = self.encoder.queryfeature(
+                    pnts,
+                    return_geometry=need_geometry,
+                )
+
+            if need_geometry:
+                latent, geometry = query_result
+            else:
+                latent = query_result
             if self.fusion=='max':
                 h.append(torch.max(latent, dim=0)[0])               # ② 聚合多视角特征 [C, npts]
             elif self.fusion=='mean':
                 h.append(torch.mean(latent, dim=0))                 # ② 聚合多视角特征 [C, npts]
+            elif self.fusion == 'qglobal':
+                h.append(
+                    self.qglobal_aggregator(latent, geometry)
+                )                                                   # 四元数全局关系聚合
+            elif self.fusion == 'parallel':
+                base_feat = self.aggregator(latent)                  # 原始 adafusor 分支
+                qglobal_feat = self.qglobal_aggregator(
+                    latent,
+                    geometry,
+                )                                                     # 四元数全局关系分支
+                h.append(
+                    base_feat + self.qglobal_lambda * qglobal_feat
+                )                                                     # 并行残差融合
             else:
-                h.append(self.aggregator(latent))                   # ② aggregator 在外层 autocast 中使用 AMP
+                h.append(self.aggregator(latent))                    # 原始 aggregator 在外层 autocast 中使用 AMP
             
         h = torch.cat(h,dim=1)
         outputs = h.reshape(1,-1,x,y,z)                             # ③ 低分辨率特征体积 [1, C, X/4, Y/4, Z/4]

@@ -26,7 +26,8 @@ def parse_args():
         choices=[
             'local', 'meanmlp', 'varmlp',
             'ada', 'max', 'mean',
-            'qglobal', 'parallel'
+            'qglobal', 'parallel',
+            'ray_shared', 'ray_fdk', 'ray_depth'
         ],
         help="multi-view feature fusing strategy",
     )
@@ -46,6 +47,30 @@ def parse_args():
         type=float,
         default=1.0,
         help="residual weight of the quaternion branch in parallel mode",
+    )
+    parser.add_argument(
+        "--ray_bins",
+        type=int,
+        default=4096,
+        help="quantization bins used to group points belonging to one detector ray",
+    )
+    parser.add_argument(
+        "--ray_hidden_channels",
+        type=int,
+        default=32,
+        help="width of the per-ray weight head",
+    )
+    parser.add_argument(
+        "--ray_depth_lambda",
+        type=float,
+        default=0.1,
+        help="maximum depth correction amplitude in ray_depth mode",
+    )
+    parser.add_argument(
+        "--ray_fdk_sod",
+        type=float,
+        default=1.0,
+        help="scale hook for the normalized FDK-style geometry factor",
     )
     parser.add_argument("--name", "-n", type=str, default='SVCT_train', help="experiment name")
     parser.add_argument("--logs_path", type=str, default="train/logs", help="logs output directory",)
@@ -82,6 +107,10 @@ def parse_args():
     conf.put("model.qglobal.geometry_channels", args.qglobal_geometry_channels)
     conf.put("model.qglobal.mix_channels", args.qglobal_mix_channels)
     conf.put("model.qglobal.lambda", args.qglobal_lambda)
+    conf.put("model.ray_fusion.ray_bins", args.ray_bins)
+    conf.put("model.ray_fusion.hidden_channels", args.ray_hidden_channels)
+    conf.put("model.ray_fusion.depth_lambda", args.ray_depth_lambda)
+    conf.put("model.ray_fusion.fdk_sod", args.ray_fdk_sod)
 
     conf.put("train.G_loss.gd1_lambda", args.gd1_lambda)
     conf.put("train.G_loss.mse_lambda_2d", args.mse_lambda_2d)

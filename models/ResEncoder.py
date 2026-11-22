@@ -311,7 +311,7 @@ class ResEncoder(nn.Module):
     这是为 QuaternionGlobalSetMixer 新增的代码。
     return_geometry=False 时保持原始接口；设置为 True 时额外返回几何编码。
     '''
-    def queryfeature(self, xyz, return_geometry=False):
+    def queryfeature(self, xyz, return_geometry=False, include_depth=False):
         # key component of our method: feature back projection
         # xyz in world coords [N, 3]。N个3D 世界坐标点。
         N = xyz.shape[0]
@@ -360,15 +360,25 @@ class ResEncoder(nn.Module):
         x/y 坐标计算 PrimaryAngle。geometry 的形状为 [nviews, 4, npoints]。
         '''
         theta = torch.atan2(sources[..., 1], sources[..., 0])
-        geometry = torch.stack(
-            [
-                u_proj,
-                v_proj,
-                torch.sin(theta),
-                torch.cos(theta),
-            ],
-            dim=1,
-        )
+        geometry_components = [
+            u_proj,
+            v_proj,
+            torch.sin(theta),
+            torch.cos(theta),
+        ]
+        if include_depth:
+            # Source-to-point depth normalized by source-to-detector distance.
+            # This is a compact depth coordinate for the ray_depth fusion mode.
+            point_depth = torch.linalg.norm(ray_dir, dim=2)
+            # ``detectors`` and ``sources`` are repeated per queried point, so
+            # their distance has shape [nviews, N], matching ``point_depth``.
+            source_detector_distance = torch.linalg.norm(
+                detectors - sources,
+                dim=2,
+            ).clamp_min(1e-6)
+            depth_norm = point_depth / source_detector_distance
+            geometry_components.append(depth_norm.clamp(0.0, 1.0))
+        geometry = torch.stack(geometry_components, dim=1)
 
         uv = torch.cat([u_proj.unsqueeze(-1), v_proj.unsqueeze(-1)], dim=-1).unsqueeze(2) # [nviews, N, 1, 2]
 

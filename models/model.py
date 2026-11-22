@@ -6,6 +6,7 @@ from models.SRGAN import generator
 from models.aggregator import adafusor, localfusor, meanfusor, varfusor
 '''导入四元数aggregate'''
 from submodel.quaternion_global_relation import QuaternionGlobalSetMixer
+from submodel.ray_shared_backprojection import RaySharedFusion
 
 # Main Model
 class model(nn.Module):
@@ -44,6 +45,7 @@ class model(nn.Module):
         self.aggregator_conf = model_conf['aggregator']
         self.aggregator = None
         self.qglobal_aggregator = None
+        self.ray_fusion = None
 
         if self.fusion == 'local':
             self.aggregator = localfusor(self.aggregator_conf).to(device)
@@ -71,6 +73,36 @@ class model(nn.Module):
                 mix_channels=qglobal_mix_channels,
             ).to(device)
 
+        '''
+        这是为 ray_shared/ray_fdk/ray_depth 新增的代码。
+        三种模式都使用同一个 RaySharedFusion，只改变权重定义：
+            ray_shared：每条探测器射线共享一个学习权重；
+            ray_fdk：在学习权重上乘 FDK 风格几何因子；
+            ray_depth：增加低容量的深度修正。
+        '''
+        ray_modes = ('ray_shared', 'ray_fdk', 'ray_depth')
+        if self.fusion in ray_modes:
+            ray_conf = model_conf.get('ray_fusion', None)
+            if ray_conf is None:
+                ray_bins = 4096
+                ray_hidden_channels = 32
+                ray_depth_lambda = 0.1
+                ray_fdk_sod = 1.0
+            else:
+                ray_bins = ray_conf.get('ray_bins', 4096)
+                ray_hidden_channels = ray_conf.get('hidden_channels', 32)
+                ray_depth_lambda = ray_conf.get('depth_lambda', 0.1)
+                ray_fdk_sod = ray_conf.get('fdk_sod', 1.0)
+            self.ray_fusion = RaySharedFusion(
+                feature_channels=self.aggregator_conf.latent_size,
+                geometry_channels=5 if self.fusion == 'ray_depth' else 4,
+                mode=self.fusion,
+                ray_bins=ray_bins,
+                hidden_channels=ray_hidden_channels,
+                depth_lambda=ray_depth_lambda,
+                fdk_sod=ray_fdk_sod,
+            ).to(device)
+
         if self.last_layer.act == 'ReLU':
             self.last_layer_act = nn.ReLU(inplace=True)
         elif self.last_layer.act == 'GELU':
@@ -95,11 +127,16 @@ class model(nn.Module):
             其它模式继续使用原始的 latent 返回值。
             几何投影、grid_sample 和坐标计算仍保持 FP32。
             '''
-            need_geometry = self.fusion in ('qglobal', 'parallel')
+            need_geometry = self.fusion in (
+                'qglobal', 'parallel',
+                'ray_shared', 'ray_fdk', 'ray_depth',
+            )
+            include_depth = self.fusion == 'ray_depth'
             with torch.autocast(device_type=xyz_world.device.type, enabled=False):
                 query_result = self.encoder.queryfeature(
                     pnts,
                     return_geometry=need_geometry,
+                    include_depth=include_depth,
                 )
 
             if need_geometry:
@@ -123,6 +160,10 @@ class model(nn.Module):
                 h.append(
                     base_feat + self.qglobal_lambda * qglobal_feat
                 )                                                     # 并行残差融合
+            elif self.fusion in ('ray_shared', 'ray_fdk', 'ray_depth'):
+                h.append(
+                    self.ray_fusion(latent, geometry)
+                )                                                     # 射线共享权重聚合
             else:
                 h.append(self.aggregator(latent))                    # 原始 aggregator 在外层 autocast 中使用 AMP
             

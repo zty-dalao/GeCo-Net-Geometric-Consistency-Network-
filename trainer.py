@@ -3,6 +3,7 @@ import torch.utils.data
 from models.render import *
 from util.util_func import *
 import datetime
+import time
 from models.loss import *
 try:
     from torch.utils.tensorboard import SummaryWriter
@@ -263,6 +264,15 @@ class trainer():
             'obj_index': obj_index,
         }
 
+        '''
+        这是新增的验证/测试推理速度计时。
+        计时范围包含：投影预处理、Encoder、三维体素查询、aggregator 和 decoder；
+        不包含数据从 DataLoader 取出和 PSNR/SSIM 计算。
+        '''
+        if self.amp_enabled:
+            torch.cuda.synchronize(device)
+        inference_start = time.perf_counter()
+
         # 2d projection encoding
         '''这里也需要进行小波变换'''
         if self.args.wavelet_transform_module_name == "QWT":
@@ -279,12 +289,19 @@ class trainer():
             volume_predict = predict_3d_volume(model=self.G_render, volume_resolution=volume_resolution,
                                                volume_origin=volume_origin, volume_phy=volume_phy,
                                                scale=self.G_render.decoder.scale, device=device)                # decoder 使用 AMP；几何坐标保持 FP32
+
+        if self.amp_enabled:
+            torch.cuda.synchronize(device)
+        inference_time_sec = time.perf_counter() - inference_start
         
         # metrics calculation
         volume_predict_clamp = torch.clamp(volume_predict, self.clamp_min, self.clamp_max)
         loss_dict = {}
         loss_dict['psnr_3d_clamp'] = round(get_psnr(data_norm(volume_predict_clamp), data_norm(volume_gt)), 8)
         loss_dict['ssim_3d_clamp'] = round(get_ssim_3d(data_norm(volume_predict_clamp), data_norm(volume_gt), data_range=1), 8)
+        loss_dict['inference_time_sec'] = inference_time_sec
+        loss_dict['inference_voxels'] = int(volume_predict.numel())
+        loss_dict['inference_voxels_per_sec'] = float(volume_predict.numel()) / max(inference_time_sec, 1e-6)
 
         return loss_dict
 
@@ -406,6 +423,8 @@ class trainer():
                     val_batch = 0
                     val_psnr_3d_clamp = 0
                     val_ssim_3d_clamp = 0
+                    val_inference_time_sec = 0.0
+                    val_inference_voxels = 0
                     for val_data in self.val_data_loader:
                         self.G_render.eval()
                         with torch.no_grad():
@@ -425,23 +444,33 @@ class trainer():
                         
                         # batch ssim
                         val_ssim_3d_clamp = val_ssim_3d_clamp + val_losses['ssim_3d_clamp']
+                        val_inference_time_sec += val_losses['inference_time_sec']
+                        val_inference_voxels += val_losses['inference_voxels']
 
                     # epoch psnr
                     val_psnr_3d_clamp = val_psnr_3d_clamp / val_batch
                     # epoch ssim
                     val_ssim_3d_clamp = val_ssim_3d_clamp / val_batch
+                    val_avg_inference_time_sec = val_inference_time_sec / val_batch
+                    val_inference_voxels_per_sec = val_inference_voxels / max(val_inference_time_sec, 1e-6)
 
                     now = datetime.datetime.now()
                     f_val_psnr = open(self.logs_path + '/val_metric.txt', mode='a')
                     f_val_psnr.write(
                         now.strftime('%Y-%m-%d %H:%M:%S') + ' Epoch:' + str(epoch) + ' val_psnr_3d_clamp:' + str(val_psnr_3d_clamp) + 
-                        ' val_ssim_3d_clamp:' + str(val_ssim_3d_clamp) +  '\n')
+                        ' val_ssim_3d_clamp:' + str(val_ssim_3d_clamp) +
+                        ' val_avg_inference_time_sec:' + str(val_avg_inference_time_sec) +
+                        ' val_inference_voxels_per_sec:' + str(val_inference_voxels_per_sec) + '\n')
                     f_val_psnr.close()
                     print("*** validate:", now.strftime('%Y-%m-%d %H:%M:%S'), "Epoch:", epoch, 'val_psnr_3d_clamp:', str(val_psnr_3d_clamp), 
-                          'val_ssim_3d_clamp:'+ str(val_ssim_3d_clamp) + '\n') 
+                          'val_ssim_3d_clamp:'+ str(val_ssim_3d_clamp),
+                          'avg_inference_time_sec:', str(val_avg_inference_time_sec),
+                          'inference_voxels_per_sec:', str(val_inference_voxels_per_sec) + '\n')
                     if self.writer is not None:
                         self.writer.add_scalar('val/psnr_3d_clamp', val_psnr_3d_clamp, epoch)
                         self.writer.add_scalar('val/ssim_3d_clamp', val_ssim_3d_clamp, epoch)
+                        self.writer.add_scalar('val/inference_time_sec', val_avg_inference_time_sec, epoch)
+                        self.writer.add_scalar('val/inference_voxels_per_sec', val_inference_voxels_per_sec, epoch)
 
                 # test with the test dataset every epoch by default; the
                 # dataset-level mean PSNR/SSIM is accumulated below.
@@ -450,6 +479,8 @@ class trainer():
                     test_batch = 0
                     test_psnr_3d_clamp = 0
                     test_ssim_3d_clamp = 0
+                    test_inference_time_sec = 0.0
+                    test_inference_voxels = 0
                     for test_data in self.test_data_loader:
                         self.G_render.eval()
                         with torch.no_grad():
@@ -469,23 +500,33 @@ class trainer():
 
                         # batch ssim
                         test_ssim_3d_clamp = test_ssim_3d_clamp + test_losses['ssim_3d_clamp']
+                        test_inference_time_sec += test_losses['inference_time_sec']
+                        test_inference_voxels += test_losses['inference_voxels']
 
                     # epoch psnr
                     test_psnr_3d_clamp = test_psnr_3d_clamp / test_batch
                     # epoch ssim
                     test_ssim_3d_clamp = test_ssim_3d_clamp / test_batch
+                    test_avg_inference_time_sec = test_inference_time_sec / test_batch
+                    test_inference_voxels_per_sec = test_inference_voxels / max(test_inference_time_sec, 1e-6)
 
                     now = datetime.datetime.now()
                     f_test_psnr = open(self.logs_path + '/test_metric.txt', mode='a')
                     f_test_psnr.write(
                         now.strftime('%Y-%m-%d %H:%M:%S') + ' Epoch:' + str(epoch) + ' test_psnr_3d_clamp:' + str(test_psnr_3d_clamp) + 
-                        ' test_ssim_3d_clamp:'+ str(test_ssim_3d_clamp) + '\n')
+                        ' test_ssim_3d_clamp:'+ str(test_ssim_3d_clamp) +
+                        ' test_avg_inference_time_sec:' + str(test_avg_inference_time_sec) +
+                        ' test_inference_voxels_per_sec:' + str(test_inference_voxels_per_sec) + '\n')
                     f_test_psnr.close()
                     print("*** test:", now.strftime('%Y-%m-%d %H:%M:%S'), "Epoch:", epoch, 'test_psnr_3d_clamp:', str(test_psnr_3d_clamp), 
-                    'test_ssim_3d_clamp:', str(test_ssim_3d_clamp), '\n')
+                    'test_ssim_3d_clamp:', str(test_ssim_3d_clamp),
+                    'avg_inference_time_sec:', str(test_avg_inference_time_sec),
+                    'inference_voxels_per_sec:', str(test_inference_voxels_per_sec), '\n')
                     if self.writer is not None:
                         self.writer.add_scalar('test/psnr_3d_clamp', test_psnr_3d_clamp, epoch)
                         self.writer.add_scalar('test/ssim_3d_clamp', test_ssim_3d_clamp, epoch)
+                        self.writer.add_scalar('test/inference_time_sec', test_avg_inference_time_sec, epoch)
+                        self.writer.add_scalar('test/inference_voxels_per_sec', test_inference_voxels_per_sec, epoch)
 
                 # lr schedule
                 self.G_lr_scheduler.step()

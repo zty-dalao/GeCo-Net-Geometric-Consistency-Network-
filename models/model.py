@@ -5,7 +5,7 @@ from models.ResEncoder import ResEncoder
 from models.SRGAN import generator
 from models.aggregator import adafusor, localfusor, meanfusor, varfusor
 '''导入四元数aggregate'''
-from submodel.quaternion_global_relation import QuaternionGlobalSetMixer
+from submodel.quaternion_global_relation import QuaternionGlobalSetMixer, QuaternionWeightFusor
 from submodel.ray_shared_backprojection import RaySharedFusion
 
 # Main Model
@@ -45,6 +45,7 @@ class model(nn.Module):
         self.aggregator_conf = model_conf['aggregator']
         self.aggregator = None
         self.qglobal_aggregator = None
+        self.qweight_aggregator = None
         self.ray_fusion = None
 
         if self.fusion == 'local':
@@ -71,6 +72,13 @@ class model(nn.Module):
                 feature_channels=self.aggregator_conf.latent_size,
                 geometry_channels=qglobal_geometry_channels,
                 mix_channels=qglobal_mix_channels,
+            ).to(device)
+
+        if self.fusion == 'qweight':
+            self.qweight_aggregator = QuaternionWeightFusor(
+                feature_channels=self.aggregator_conf.latent_size,
+                geometry_channels=4,
+                activation='relu',
             ).to(device)
 
         '''
@@ -129,6 +137,7 @@ class model(nn.Module):
             '''
             need_geometry = self.fusion in (
                 'qglobal', 'parallel',
+                'qweight',
                 'ray_shared', 'ray_fdk', 'ray_depth',
             )
             include_depth = self.fusion == 'ray_depth'
@@ -160,6 +169,10 @@ class model(nn.Module):
                 h.append(
                     base_feat + self.qglobal_lambda * qglobal_feat
                 )                                                     # 并行残差融合
+            elif self.fusion == 'qweight':
+                h.append(
+                    self.qweight_aggregator(latent, geometry)
+                )                                                     # 四元数权重 MLP 聚合
             elif self.fusion in ('ray_shared', 'ray_fdk', 'ray_depth'):
                 h.append(
                     self.ray_fusion(latent, geometry)

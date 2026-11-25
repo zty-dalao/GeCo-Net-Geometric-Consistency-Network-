@@ -26,7 +26,7 @@ def parse_args():
         choices=[
             'local', 'meanmlp', 'varmlp',
             'ada', 'max', 'mean',
-            'qglobal', 'parallel',
+            'qglobal', 'parallel', 'qweight',
             'ray_shared', 'ray_fdk', 'ray_depth'
         ],
         help="multi-view feature fusing strategy",

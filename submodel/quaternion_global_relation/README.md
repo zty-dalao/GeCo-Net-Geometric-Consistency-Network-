@@ -1,5 +1,7 @@
 # Quaternion Global Relation Mixer
 
+本目录还包含 `QuaternionWeightFusor`：它是原始 `adafusor` 权重 MLP 的四元数结构化版本，使用 `--fusion qweight` 启用。
+
 这个目录实现一个面向 CBCT 多视角体素特征的快速四元数聚合器。它对应的核心思想是：不计算 20 个视角的 190 个两两组合，而是先对所有视角做共享编码和置换不变汇聚，再通过多通道 Hamilton 乘积构造一个全局高阶关系。
 
 ## 1. 输入和输出
@@ -245,6 +247,92 @@ conda run --no-capture-output -n deeplearning python -u train.py `
   --epochs 1 `
   --is_train
   ```
+
+## 8. QuaternionWeightFusor：四元数权重 MLP
+
+该模块位于 `quaternion_weight_fusor.py`，用于替换原始 `adafusor` 的视角权重计算。
+
+每个体素、每个视角的输入为：
+
+```text
+当前视角特征 f_i          256维
+跨视角均值 mean           256维
+跨视角方差 variance       256维
+几何信息 [u,v,sinθ,cosθ]    4维
+总计                      772维
+```
+
+网络结构：
+
+```text
+772 real channels
+      ↓
+Hamilton QConv 1×1: 772 → 256
+      ↓
+QuaternionReLU
+      ↓
+Hamilton QConv 1×1: 256 → 256
+      ↓
+QuaternionReLU
+      ↓
+Real 1×1 Conv: 256 → 1
+      ↓
+每个视角的 weight logit
+      ↓
+沿视角维度 softmax
+      ↓
+加权融合 256维特征
+```
+
+通道换算为：
+
+```text
+772 real = 193 quaternion channels
+256 real = 64 quaternion channels
+```
+
+四元数卷积允许 `193 → 64` 的四元数通道降维；但最终权重输出为 1 个实值，因此最后一层使用普通实值 1×1 卷积。这里使用 1×1 卷积，因为 aggregate 的输入是逐体素/逐视角特征，不应在任意 point 顺序之间做 3×3 空间混合。
+
+### 使用参数
+
+命令行只需要设置：
+
+```powershell
+--fusion qweight
+```
+
+完整示例：
+
+```powershell
+$env:POINT_CHUNK_SIZE="20000"
+conda run --no-capture-output -n deeplearning python -u train.py `
+  --name dental_qweight `
+  --datadir ./dataset/dental/syn_data `
+  --datatype dental `
+  --train_scale 4 `
+  --fusion qweight `
+  --start 0 `
+  --end 360 `
+  --nviews 20 `
+  --angle_sampling uniform `
+  --epochs 1 `
+  --is_train
+```
+
+该模式自动使用 `queryfeature()` 返回的 4 个几何通道：
+
+```text
+u, v, sin(theta), cos(theta)
+```
+
+可用模式对比：
+
+```text
+--fusion ada       原始实值 adaptive fusion
+--fusion qglobal   四元数全局关系 fusion
+--fusion qweight   四元数结构化权重 MLP
+--fusion parallel  原始 ada + qglobal 并行
+```
 
 并行模式：
 ```bash

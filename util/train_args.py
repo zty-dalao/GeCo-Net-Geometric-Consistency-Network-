@@ -91,6 +91,21 @@ def parse_args():
     # 小波变换模块 
     parser.add_argument("--wavelet_transform_module_name", type=str, default="sample", help='该参数用于指明在图像的输入阶段采用哪种小波变换模块，如果时sample，则用wavelet_transformer模块，如果是QWT，则用quave_to_real_channels模块。') 
 
+    parser.add_argument(
+        "--encoder_qvariant", type=int, choices=[1, 2, 3, 4, 5], default=1,
+        help="QEncoder variant: 1=original real baseline; 2=conv1; "
+             "3=conv1+layer1; 4=+layer2; 5=all stages",
+    )
+    parser.add_argument(
+        "--encoder_qblocktype", type=int, choices=[1, 2, 3], default=3,
+        help="QConv replacement inside selected BasicBlocks: 1=first conv, "
+             "2=second conv, 3=both",
+    )
+    parser.add_argument(
+        "--no-wavelet-input-norm", action="store_true",
+        help="disable the common component-wise normalization of [LL,LH,HL,HH]",
+    )
+
     args = parser.parse_args()
 
     conf = ConfigFactory.parse_file(args.conf)
@@ -117,6 +132,9 @@ def parse_args():
 
     # 这一行是为了在训练阶段将命令行参数传递给配置文件中的小波变换模块名称，以便在模型构建时使用正确的小波变换模块。
     conf.put("model.wavelet_transform_module_name", args.wavelet_transform_module_name)
+    conf.put("model.encoder.q_variant", args.encoder_qvariant)
+    conf.put("model.encoder.q_blocktype", args.encoder_qblocktype)
+    conf.put("model.encoder.wavelet_input_norm", not args.no_wavelet_input_norm)
     
     now = datetime.datetime.now()
     exp_state_list = [now.strftime('%Y-%m-%d %H:%M:%S'), '\n'
@@ -140,6 +158,9 @@ def parse_args():
                      'mse_lambda_2d: ', str(conf['train.G_loss.mse_lambda_2d']), '\n',
                      'mse_lambda_3d: ', str(conf['train.G_loss.mse_lambda_3d']), '\n',
                      'gd1_lambda: ', str(conf['train.G_loss.gd1_lambda']), '\n',
+                     'encoder_qvariant: ', str(conf['model.encoder.q_variant']), '\n',
+                     'encoder_qblocktype: ', str(conf['model.encoder.q_blocktype']), '\n',
+                     'wavelet_input_norm: ', str(conf['model.encoder.wavelet_input_norm']), '\n',
 
                     #  这一行是为了在实验状态中记录小波变换模块的名称，以便在训练日志中清楚地看到使用了哪种小波变换模块。
                      'wavelet_transform_module_name: ', str(conf['model.wavelet_transform_module_name']), '\n']

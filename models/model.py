@@ -2,6 +2,7 @@ import os
 import torch
 import torch.nn as nn
 from models.ResEncoder import ResEncoder
+from submodel.qencoder_variants import QEncoderVariant
 from models.SRGAN import generator
 from models.aggregator import adafusor, localfusor, meanfusor, varfusor
 '''导入四元数aggregate'''
@@ -17,7 +18,18 @@ class model(nn.Module):
         self.decoder_conf = model_conf['SRGAN.generator']
         self.last_layer = model_conf['last_layer']
         self.fusion = model_conf['fusion']
-        self.encoder = ResEncoder(self.encoder_conf).to(device)
+        # ``q_variant`` selects the new controlled Encoder.  Keeping the
+        # fallback makes old checkpoints/configs without this field loadable.
+        encoder_q_variant = self.encoder_conf.get('q_variant', None)
+        if encoder_q_variant is None:
+            self.encoder = ResEncoder(self.encoder_conf).to(device)
+        else:
+            self.encoder = QEncoderVariant(
+                self.encoder_conf,
+                q_variant=encoder_q_variant,
+                wavelet_input_norm=self.encoder_conf.get('wavelet_input_norm', True),
+                q_blocktype=self.encoder_conf.get('q_blocktype', 3),
+            ).to(device)
         self.decoder = generator(self.decoder_conf).to(device)
 
         # 原始代码：根据 fusion 选择一个传统实值 aggregator。

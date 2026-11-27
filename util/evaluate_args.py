@@ -24,6 +24,12 @@ def parse_args():
     parser.add_argument("--resume_name", type=str, default=None, help='resume which trained net for evaluate')
     parser.add_argument("--dataname", type=str, default='test', help="evaluate dataname") 
     parser.add_argument("--datatype", type=str, default="dental", help="data type dental | spine | Walnuts")
+    parser.add_argument("--encoder_qvariant", type=int, choices=[1, 2, 3, 4, 5], default=1,
+                        help="QEncoder variant used by the checkpoint")
+    parser.add_argument("--encoder_qblocktype", type=int, choices=[1, 2, 3], default=3,
+                        help="QConv replacement inside selected BasicBlocks")
+    parser.add_argument("--no-wavelet-input-norm", action="store_true",
+                        help="disable the common wavelet input normalization")
 
     args = parser.parse_args()
 
@@ -33,6 +39,9 @@ def parse_args():
     if args.eval_scale==-1:
         args.eval_scale = args.train_scale  # if not set, use the same scale as training
     conf.put("model.fusion", args.fusion)
+    conf.put("model.encoder.q_variant", args.encoder_qvariant)
+    conf.put("model.encoder.q_blocktype", args.encoder_qblocktype)
+    conf.put("model.encoder.wavelet_input_norm", not args.no_wavelet_input_norm)
     
     now = datetime.datetime.now()
     exp_state_list = [now.strftime('%Y-%m-%d %H:%M:%S'), '\n'

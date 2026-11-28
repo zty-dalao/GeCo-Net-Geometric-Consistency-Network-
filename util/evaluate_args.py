@@ -30,6 +30,10 @@ def parse_args():
                         help="QConv replacement inside selected BasicBlocks")
     parser.add_argument("--no-wavelet-input-norm", action="store_true",
                         help="disable the common wavelet input normalization")
+    parser.add_argument("--encoder_arch", choices=["standard", "qtail"], default="standard",
+                        help="standard or tail-only full quaternion Encoder")
+    parser.add_argument("--encoder_qtail_layers", nargs="+", type=str, default=None,
+                        help="stage list for qtail Encoder, e.g. 1 2 3")
 
     args = parser.parse_args()
 
@@ -42,6 +46,9 @@ def parse_args():
     conf.put("model.encoder.q_variant", args.encoder_qvariant)
     conf.put("model.encoder.q_blocktype", args.encoder_qblocktype)
     conf.put("model.encoder.wavelet_input_norm", not args.no_wavelet_input_norm)
+    conf.put("model.encoder.arch", args.encoder_arch)
+    if args.encoder_qtail_layers is not None:
+        conf.put("model.encoder.qtail_layers", args.encoder_qtail_layers)
     
     now = datetime.datetime.now()
     exp_state_list = [now.strftime('%Y-%m-%d %H:%M:%S'), '\n'

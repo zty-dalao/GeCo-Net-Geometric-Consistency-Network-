@@ -3,6 +3,7 @@ import torch
 import torch.nn as nn
 from models.ResEncoder import ResEncoder
 from submodel.qencoder_variants import QEncoderVariant
+from submodel.qtail_encoder import QTailResEncoder
 from models.SRGAN import generator
 from models.aggregator import adafusor, localfusor, meanfusor, varfusor
 '''导入四元数aggregate'''
@@ -18,18 +19,27 @@ class model(nn.Module):
         self.decoder_conf = model_conf['SRGAN.generator']
         self.last_layer = model_conf['last_layer']
         self.fusion = model_conf['fusion']
-        # ``q_variant`` selects the new controlled Encoder.  Keeping the
-        # fallback makes old checkpoints/configs without this field loadable.
-        encoder_q_variant = self.encoder_conf.get('q_variant', None)
-        if encoder_q_variant is None:
-            self.encoder = ResEncoder(self.encoder_conf).to(device)
-        else:
-            self.encoder = QEncoderVariant(
+        # ``encoder.arch=qtail`` selects the tail-only full-QBlock Encoder.
+        # Otherwise retain the existing q_variant/original selection.
+        encoder_arch = self.encoder_conf.get('arch', 'standard')
+        if encoder_arch == 'qtail':
+            self.encoder = QTailResEncoder(
                 self.encoder_conf,
-                q_variant=encoder_q_variant,
-                wavelet_input_norm=self.encoder_conf.get('wavelet_input_norm', True),
-                q_blocktype=self.encoder_conf.get('q_blocktype', 3),
+                tail_layers=self.encoder_conf.get('qtail_layers', []),
             ).to(device)
+        else:
+            # ``q_variant`` selects the existing controlled Encoder. Keeping
+            # the fallback makes old checkpoints/configs loadable.
+            encoder_q_variant = self.encoder_conf.get('q_variant', None)
+            if encoder_q_variant is None:
+                self.encoder = ResEncoder(self.encoder_conf).to(device)
+            else:
+                self.encoder = QEncoderVariant(
+                    self.encoder_conf,
+                    q_variant=encoder_q_variant,
+                    wavelet_input_norm=self.encoder_conf.get('wavelet_input_norm', True),
+                    q_blocktype=self.encoder_conf.get('q_blocktype', 3),
+                ).to(device)
         self.decoder = generator(self.decoder_conf).to(device)
 
         # 原始代码：根据 fusion 选择一个传统实值 aggregator。

@@ -15,6 +15,11 @@ def parse_args():
     parser.add_argument("--logs_path", type=str, default="evaluate/logs", help="logs output directory",)
     parser.add_argument("--checkpoints_path",type=str,default="train/checkpoints",help="checkpoints resume directory",)
     parser.add_argument("--train_scale", type=int, default=4, help="set downsampling scale manually during training stage")
+    parser.add_argument("--decoder_arch", choices=["standard", "spade"], default="standard", help="decoder architecture")
+    parser.add_argument("--spade_pattern", choices=["odd", "even", "all", "none"], default="odd", help="Residual Block sites using SPADE")
+    parser.add_argument("--spade_last", action="store_true", help="also apply SPADE to res_blk_last BN")
+    parser.add_argument("--spade_hidden", type=int, default=16, help="shared SPADE condition hidden channels")
+    parser.add_argument("--spade_group_size", type=int, default=4, help="channels sharing one SPADE gamma/beta")
     parser.add_argument("--eval_scale", type=int, default=-1, help="set downsampling scale manually during evaluation stage")
     parser.add_argument("--fusion", type=str, default='ada', help="multi-view feature fusing strategy")
     parser.add_argument("--visual_path", type=str, default="evaluate/visuals", help="visualization output directory", )
@@ -40,6 +45,11 @@ def parse_args():
     conf = ConfigFactory.parse_file(args.conf)
     if args.train_scale!=0:
         conf.put("model.SRGAN.generator.scale", args.train_scale)
+    conf.put("model.SRGAN.generator.arch", args.decoder_arch)
+    conf.put("model.SRGAN.generator.spade_pattern", args.spade_pattern)
+    conf.put("model.SRGAN.generator.spade_last", args.spade_last)
+    conf.put("model.SRGAN.generator.spade_hidden", args.spade_hidden)
+    conf.put("model.SRGAN.generator.spade_group_size", args.spade_group_size)
     if args.eval_scale==-1:
         args.eval_scale = args.train_scale  # if not set, use the same scale as training
     conf.put("model.fusion", args.fusion)

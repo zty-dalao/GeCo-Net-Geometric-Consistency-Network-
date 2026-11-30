@@ -9,6 +9,7 @@ from models.aggregator import adafusor, localfusor, meanfusor, varfusor
 '''导入四元数aggregate'''
 from submodel.quaternion_global_relation import QuaternionGlobalSetMixer, QuaternionWeightFusor
 from submodel.ray_shared_backprojection import RaySharedFusion
+from submodel.spade_decoder import SPADEGenerator3d
 
 # Main Model
 class model(nn.Module):
@@ -40,7 +41,9 @@ class model(nn.Module):
                     wavelet_input_norm=self.encoder_conf.get('wavelet_input_norm', True),
                     q_blocktype=self.encoder_conf.get('q_blocktype', 3),
                 ).to(device)
-        self.decoder = generator(self.decoder_conf).to(device)
+        decoder_arch = self.decoder_conf.get('arch', 'standard')
+        self.decoder = (SPADEGenerator3d(self.decoder_conf)
+                        if decoder_arch == 'spade' else generator(self.decoder_conf)).to(device)
 
         # 原始代码：根据 fusion 选择一个传统实值 aggregator。
         # self.aggregator_conf = model_conf['aggregator']

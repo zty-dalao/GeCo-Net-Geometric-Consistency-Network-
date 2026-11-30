@@ -12,6 +12,11 @@ def parse_args():
     parser.add_argument("--angle_sampling", type=str, default="uniform", help="angle sampling strategy | uniform | random")
     parser.add_argument("--expnorm", action="store_false", help="Whether to use exponential projection normalization") 
     parser.add_argument("--train_scale", type=int, default=4, help="set downsampling scale manually during training stage")
+    parser.add_argument("--decoder_arch", choices=["standard", "spade"], default="standard", help="decoder architecture")
+    parser.add_argument("--spade_pattern", choices=["odd", "even", "all", "none"], default="odd", help="Residual Block sites using SPADE")
+    parser.add_argument("--spade_last", action="store_true", help="also apply SPADE to res_blk_last BN")
+    parser.add_argument("--spade_hidden", type=int, default=16, help="shared SPADE condition hidden channels")
+    parser.add_argument("--spade_group_size", type=int, default=4, help="channels sharing one SPADE gamma/beta")
     # 原始代码：
     # parser.add_argument("--fusion", type=str, default='ada', help="multi-view feature fusing strategy")
 
@@ -119,6 +124,11 @@ def parse_args():
     conf = ConfigFactory.parse_file(args.conf)
     if args.train_scale!=0:
         conf.put("model.SRGAN.generator.scale", args.train_scale)   # 如果命令行指定了 --train_scale（且不为0），则覆盖配置文件里生成器（Generator）的上采样倍数
+    conf.put("model.SRGAN.generator.arch", args.decoder_arch)
+    conf.put("model.SRGAN.generator.spade_pattern", args.spade_pattern)
+    conf.put("model.SRGAN.generator.spade_last", args.spade_last)
+    conf.put("model.SRGAN.generator.spade_hidden", args.spade_hidden)
+    conf.put("model.SRGAN.generator.spade_group_size", args.spade_group_size)
     conf.put("model.fusion", args.fusion)
 
     # 原始代码：这里只把 fusion 写入配置，没有 qglobal 参数。

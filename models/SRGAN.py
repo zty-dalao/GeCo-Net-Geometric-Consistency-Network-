@@ -40,6 +40,9 @@ class generator(nn.Module):
         elif self.normalization == 'Instance':
             self.norm = nn.InstanceNorm3d
         self.channel_reduce_factor = conf.channel_reduce_factor
+        # 主模型 dropout：由 models/model.py 通过 --dropout/--dropout_where 写入，
+        # 0.0 表示关闭（相应位置退化成 nn.Identity，不引入参数）。
+        self.dropout_p = float(conf.get('dropout', 0.0) or 0.0)
 
         # input block
         self.in_blk = nn.Sequential(
@@ -75,6 +78,9 @@ class generator(nn.Module):
             self.act,
             nn.Conv3d(self.inplanes, self.inplanes, kernel_size=3, stride=1, padding=1, ),
             self.norm(self.inplanes),
+            # 放在残差块第二次 norm 之后（等价于 drop 在加回 shortcut 之前）；
+            # dropout_p=0 时是 nn.Identity，输出与改动前完全一致。
+            nn.Dropout3d(self.dropout_p) if self.dropout_p > 0 else nn.Identity(),
         )
         return res_blk
 

@@ -67,6 +67,10 @@ In this way, you would train a model with 20 input views uniformly spaced within
 |--nviews|每个样本使用多少个投影视角|
 |--angle_sampling|视角采样方式|
 |--is_train|开启训练模式的开关|
+|--dropout|主模型 dropout 概率，0 表示关闭，取值范围 [0, 1)|
+|--dropout_where|dropout 插入位置，逗号分隔：encoder,latent,volume,decoder；all 表示全部，none 表示关闭|
+|--l2_lambda|显式 L2 正则项权重，0 表示关闭|
+|--l2_include_1d|L2 项是否同时惩罚一维参数（偏置、归一化层的 weight）|
 
 未来控制显存的占用，在[models/model.py](E:/workspace/Geometry-Aware-Attenuation-Learning-for-Sparse-View-CBCT-Reconstruction-main/models/model.py) 加入了可调环境变量中POINT_CHUNK_SIZE，默认为**100000**，基一次查询多少点，命令可以更改为如下：
 ```bash
@@ -98,6 +102,46 @@ python train.py \
 |部分 grid_sample 输入     |与特征 dtype 匹配|
 |volume rendering         |FP32|
 |loss                     |FP32|
+
+### 正则化（dropout + 显式 L2）
+
+训练脚本新增两个互相独立的正则开关，**默认都关闭**，因此完全不改变原有实验的默认行为。
+
+- `--dropout` + `--dropout_where`：主模型 dropout。
+
+  `--dropout_where` 可以填 `encoder,latent,volume,decoder` 的任意子集（逗号分隔），
+  `all` 表示全部，`none` 表示关闭。四个位置的含义：
+
+  |位置|作用对象|
+  |----|----|
+  |`encoder`|2D 编码器缓存的多尺度特征图（`queryfeature` 实际采样的那些）|
+  |`latent`|多视角聚合后的逐点特征 `[C, N]`，默认位置|
+  |`volume`|reshape 后送入 3D 解码器的特征体 `[1, C, X/s, Y/s, Z/s]`|
+  |`decoder`|3D 解码器残差块内部（`standard` 与 `spade` 两种解码器都支持）|
+
+  `nn.Dropout` / `nn.Dropout3d` 不引入任何参数，所以 `state_dict` 与改动前**完全一致**，
+  旧 checkpoint 可以直接加载；评估时 `G_render.eval()` 会自动关闭 dropout，
+  因此 `evaluate.py` 不需要额外传这些参数。
+
+- `--l2_lambda`：显式 L2 正则项 `0.5 * sum(w^2)`，作为独立损失项加到 `G_loss` 上，
+  并在日志中记录为 `l2_loss`。默认只惩罚二维及以上的参数（跳过偏置与归一化层）；
+  加 `--l2_include_1d` 后一并惩罚。
+
+  它和 Adam 的 `weight_decay` 是两套机制，同时开启会叠加，建议只用其中一种；
+  如果只是想要标准的权重衰减，改用 `AdamW(weight_decay=...)` 通常更省事。
+
+```bash
+python train.py \
+  -n=dental_reg \
+  -D=./dataset/dental/syn_data \
+  --datatype=dental \
+  --train_scale=4 \
+  --fusion=ada \
+  --start=0 --end=360 --nviews=20 --angle_sampling=uniform \
+  --is_train \
+  --dropout=0.1 --dropout_where=latent,decoder \
+  --l2_lambda=1e-4
+```
 
 ## Evaluate
 Once the above training converged, you could run the following command to evaluate your model on test dataset.

@@ -46,6 +46,10 @@ class trainer():
         self.mse_lambda_3d = conf.get_float('train.G_loss.mse_lambda_3d')
         self.gd1_lambda = conf.get_float('train.G_loss.gd1_lambda')
 
+        # 显式 L2 正则项权重：0 表示关闭（默认）。
+        self.l2_lambda = conf.get_float('train.G_loss.l2_lambda')
+        self.l2_include_1d = conf.get_bool('train.G_loss.l2_include_1d')
+
         # epoch
         self.is_train = args.is_train
         self.num_epochs = args.epochs
@@ -110,6 +114,17 @@ class trainer():
     def amp_context(self):
         # encoder / aggregator / decoder 使用 AMP；几何坐标和部分 volume rendering 保持 FP32。
         return torch.autocast(device_type='cuda', dtype=torch.float16, enabled=self.amp_enabled)
+
+    def l2_penalty(self):
+        """显式 L2 正则项 0.5 * sum(w^2)，具体实现见 models/loss.py。
+
+        默认跳过一维参数（偏置、归一化层的 weight/scale）；
+        传 --l2_include_1d 可以把它们也算进去。
+        """
+        return l2_regularization(
+            self.G_render, include_1d=self.l2_include_1d, device=self.device
+        )
+
         
     def save_ckpt(self, epoch):
         data = {
@@ -208,6 +223,13 @@ class trainer():
             mse_loss_2d = self.mse_loss(proj_predict, proj_gt) * self.mse_lambda_2d
             loss_dict['mse_loss_2d'] = round(mse_loss_2d.item(), 8)
             G_loss += mse_loss_2d
+
+        # 显式 L2 正则项。必须在 backward 之前加到 G_loss 上；
+        # 值为 0 时完全不计算，不影响原有训练开销。
+        if self.l2_lambda > 0:
+            l2_loss = self.l2_penalty() * self.l2_lambda
+            loss_dict['l2_loss'] = round(l2_loss.item(), 8)
+            G_loss = G_loss + l2_loss
 
         loss_dict['G_loss'] = round(G_loss.item(), 8)
 

@@ -93,6 +93,27 @@ def parse_args():
     parser.add_argument("--gd1_lambda", type=float, default=1.0, help='weight for gradient loss')
     parser.add_argument("--mse_lambda_2d", type=float, default=0.01, help='weight for projection loss') 
 
+    # ---- 正则化：dropout + 显式 L2 ----
+    # 两个开关默认都关闭（0.0 / none），因此不改变原论文实验的默认行为。
+    parser.add_argument(
+        "--dropout", type=float, default=0.0,
+        help="main-model dropout probability, 0 disables it; must be in [0, 1)",
+    )
+    parser.add_argument(
+        "--dropout_where", type=str, default="latent",
+        help="comma-separated dropout positions: encoder,latent,volume,decoder | "
+             "all | none. Only used when --dropout > 0. Default 'latent'.",
+    )
+    parser.add_argument(
+        "--l2_lambda", type=float, default=0.0,
+        help="weight of the explicit L2 penalty 0.5*sum(w^2) added to G_loss, 0 disables it",
+    )
+    parser.add_argument(
+        "--l2_include_1d", action="store_true",
+        help="also penalize 1-D parameters (biases, norm weights) in the L2 term",
+    )
+
+
     # 小波变换模块 
     parser.add_argument("--wavelet_transform_module_name", type=str, default="sample", help='该参数用于指明在图像的输入阶段采用哪种小波变换模块，如果时sample，则用wavelet_transformer模块，如果是QWT，则用quave_to_real_channels模块。') 
 
@@ -148,6 +169,13 @@ def parse_args():
     conf.put("train.G_loss.gd1_lambda", args.gd1_lambda)
     conf.put("train.G_loss.mse_lambda_2d", args.mse_lambda_2d)
 
+    # 正则化参数写入配置：model.dropout 由 models/model.py 读取，
+    # train.G_loss.l2_* 由 trainer.py 读取。
+    conf.put("model.dropout", args.dropout)
+    conf.put("model.dropout_where", args.dropout_where)
+    conf.put("train.G_loss.l2_lambda", args.l2_lambda)
+    conf.put("train.G_loss.l2_include_1d", args.l2_include_1d)
+
     # 这一行是为了在训练阶段将命令行参数传递给配置文件中的小波变换模块名称，以便在模型构建时使用正确的小波变换模块。
     conf.put("model.wavelet_transform_module_name", args.wavelet_transform_module_name)
     conf.put("model.encoder.q_variant", args.encoder_qvariant)
@@ -186,7 +214,11 @@ def parse_args():
                      'encoder_qtail_layers: ', str(conf['model.encoder.qtail_layers']), '\n',
 
                     #  这一行是为了在实验状态中记录小波变换模块的名称，以便在训练日志中清楚地看到使用了哪种小波变换模块。
-                     'wavelet_transform_module_name: ', str(conf['model.wavelet_transform_module_name']), '\n']
+                     'wavelet_transform_module_name: ', str(conf['model.wavelet_transform_module_name']), '\n',
+                     'dropout: ', str(conf['model.dropout']), '\n',
+                     'dropout_where: ', str(conf['model.dropout_where']), '\n',
+                     'l2_lambda: ', str(conf['train.G_loss.l2_lambda']), '\n',
+                     'l2_include_1d: ', str(conf['train.G_loss.l2_include_1d']), '\n']
 
     exp_state = ''.join(exp_state_list) # 拼接并打印到终端（''.join(exp_state_list)）
     print(exp_state)

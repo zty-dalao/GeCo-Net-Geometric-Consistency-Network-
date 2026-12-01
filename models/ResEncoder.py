@@ -276,6 +276,13 @@ class ResEncoder(nn.Module):
         self.model = ResNet(block=block, act=act, layers=self.layer_num_list,
                             feats=self.feat_num_list, norm_layer=norm, inplanes=self.inplanes, dim_in=self.dim_in)
 
+        # 主模型 dropout：只作用在 forward 里缓存的多尺度特征上（queryfeature
+        # 实际采样的就是这些特征图），不影响主干前向本身。0.0 时为 nn.Identity。
+        dropout_p = float(conf.get('dropout', 0.0) or 0.0)
+        if not 0.0 <= dropout_p < 1.0:
+            raise ValueError(f"encoder dropout must be in [0, 1), got {dropout_p}")
+        self.dropout = nn.Dropout(dropout_p) if dropout_p > 0 else nn.Identity()
+
     def forward(self, x, poses):
         self.num_view = x.shape[0]
         self.image_shape = torch.tensor([x.shape[-1], x.shape[-2]]).to(x.device)  # [W, H]
@@ -285,21 +292,21 @@ class ResEncoder(nn.Module):
         x = self.model.conv1(x)
         x = self.model.norm1(x)
         x = self.model.act(x)
-        latent_list.append(x)
+        latent_list.append(self.dropout(x))
         if self.num_layers>=1:
             if self.use_first_pool:
                 x = self.model.maxpool(x)
             x = self.model.layer1(x)
-            latent_list.append(x)
+            latent_list.append(self.dropout(x))
         if self.num_layers>=2:
             x = self.model.layer2(x)
-            latent_list.append(x)
+            latent_list.append(self.dropout(x))
         if self.num_layers>=3:
             x = self.model.layer3(x)
-            latent_list.append(x)
+            latent_list.append(self.dropout(x))
         if self.num_layers>=4:
             x = self.model.layer4(x)
-            latent_list.append(x)
+            latent_list.append(self.dropout(x))
 
         self.latent_list = latent_list
         self.poses = poses

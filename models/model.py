@@ -11,6 +11,58 @@ from submodel.quaternion_global_relation import QuaternionGlobalSetMixer, Quater
 from submodel.ray_shared_backprojection import RaySharedFusion
 from submodel.spade_decoder import SPADEGenerator3d
 
+# ---------------------------------------------------------------------------
+# dropout 相关工具
+# ---------------------------------------------------------------------------
+# 四个可插入 dropout 的位置：
+#   encoder：2D 编码器输出的多尺度特征图（queryfeature 真正采样的那些）；
+#   latent ：多视角聚合后的逐点特征 [C, N]，解码前的瓶颈；
+#   volume ：reshape 后送入 3D 解码器的特征体 [1, C, X/s, Y/s, Z/s]；
+#   decoder：3D 解码器残差块内部。
+_DROPOUT_POSITIONS = ('encoder', 'latent', 'volume', 'decoder')
+
+
+def parse_dropout_where(value):
+    """把 ``dropout_where`` 配置解析成位置集合。
+
+    支持 ``encoder,latent,volume,decoder`` 的任意子集（逗号或分号分隔），
+    ``all`` 表示全部，``none`` / 空串 / None 表示关闭。非法取值直接报错，
+    避免拼错参数时静默不生效。
+    """
+    if value is None:
+        return frozenset()
+    if isinstance(value, (list, tuple, set)):
+        raw = [str(item) for item in value]
+    else:
+        raw = str(value).replace(';', ',').split(',')
+    items = {item.strip().lower() for item in raw if item.strip()}
+
+    if not items or items == {'none'}:
+        return frozenset()
+    if 'none' in items:
+        raise ValueError(
+            f"dropout_where='none' cannot be combined with other positions, got {sorted(items)}"
+        )
+    if 'all' in items:
+        return frozenset(_DROPOUT_POSITIONS)
+
+    unknown = sorted(items - set(_DROPOUT_POSITIONS))
+    if unknown:
+        raise ValueError(
+            f"Unknown dropout_where position(s) {unknown}; "
+            f"choose from {', '.join(_DROPOUT_POSITIONS)}, 'all', or 'none'."
+        )
+    return frozenset(items)
+
+
+def _set_conf(conf, key, value):
+    """同时兼容 pyhocon 的 ConfigTree 与普通 dict 的写配置工具。"""
+    try:
+        conf.put(key, value)
+    except AttributeError:
+        conf[key] = value
+
+
 # Main Model
 class model(nn.Module):
     def __init__(self, model_conf=None, device=None):
@@ -20,6 +72,40 @@ class model(nn.Module):
         self.decoder_conf = model_conf['SRGAN.generator']
         self.last_layer = model_conf['last_layer']
         self.fusion = model_conf['fusion']
+
+        '''
+        这是为 dropout 新增的代码。
+
+        由 --dropout / --dropout_where 控制，默认 0.0 / latent，即完全关闭。
+        dropout rate <= 0 或位置未选中时，对应模块一律退化成 nn.Identity，
+        因此不会引入任何参数，state_dict 与改动前完全一致，旧 checkpoint 可直接加载。
+        encoder / decoder 的内部实现需要在自己的构造函数里读取该值，
+        所以这里把最终生效的 rate 写回它们的配置；未选中的位置写 0.0。
+        '''
+        raw_dropout = model_conf.get('dropout', 0.0)
+        self.dropout_rate = float(0.0 if raw_dropout is None else raw_dropout)
+        if not 0.0 <= self.dropout_rate < 1.0:
+            raise ValueError(
+                f"model.dropout must be in [0, 1), got {self.dropout_rate}"
+            )
+        # 先无条件解析一次，保证拼错的 dropout_where 一定报错；
+        # rate<=0 时再把位置集合清空，让所有插入点退化成 nn.Identity。
+        dropout_where = parse_dropout_where(model_conf.get('dropout_where', 'latent'))
+        self.dropout_where = dropout_where if self.dropout_rate > 0 else frozenset()
+        self.dropout_latent = (
+            nn.Dropout(self.dropout_rate) if 'latent' in self.dropout_where else nn.Identity()
+        )
+        self.dropout_volume = (
+            nn.Dropout3d(self.dropout_rate) if 'volume' in self.dropout_where else nn.Identity()
+        )
+        _set_conf(
+            self.encoder_conf, 'dropout',
+            self.dropout_rate if 'encoder' in self.dropout_where else 0.0,
+        )
+        _set_conf(
+            self.decoder_conf, 'dropout',
+            self.dropout_rate if 'decoder' in self.dropout_where else 0.0,
+        )
         # ``encoder.arch=qtail`` selects the tail-only full-QBlock Encoder.
         # Otherwise retain the existing q_variant/original selection.
         encoder_arch = self.encoder_conf.get('arch', 'standard')
@@ -206,7 +292,9 @@ class model(nn.Module):
                 h.append(self.aggregator(latent))                    # 原始 aggregator 在外层 autocast 中使用 AMP
             
         h = torch.cat(h,dim=1)
+        h = self.dropout_latent(h)                                  # 正则化：多视角聚合后的逐点特征 [C, N]
         outputs = h.reshape(1,-1,x,y,z)                             # ③ 低分辨率特征体积 [1, C, X/4, Y/4, Z/4]
+        outputs = self.dropout_volume(outputs)                      # 正则化：送入 3D 解码器的特征体
         outputs = self.decoder(outputs)[0,0,:,:,:].transpose(0,2)   # align with ITK-SNAP display format。 这里实际上是拿到针对单个点的，从其在不同视角上的对应点的特征向量，这些特征向量是在维度上进行拼接的
                                                                     # ④ self.decoder(outputs)：★ decoder 3D 上采样 [1, 1, X, Y, Z]
                                                                     # [0,0,:,:,:].transpose(0,2)：⑤ 对齐 ITK-SNAP 显示格式

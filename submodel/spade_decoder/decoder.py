@@ -43,7 +43,7 @@ class _SPADE(nn.Module):
 
 
 class _ResidualBlock(nn.Module):
-    def __init__(self, channels, norm, act, spade, hidden, group_size):
+    def __init__(self, channels, norm, act, spade, hidden, group_size, dropout=0.0):
         super().__init__()
         self.conv1 = nn.Conv3d(channels, channels, 3, padding=1)
         self.norm1 = norm(channels)
@@ -51,12 +51,15 @@ class _ResidualBlock(nn.Module):
         self.norm2 = _SPADE(channels, norm, hidden, group_size) if spade else norm(channels)
         self.act = act
         self.spade = spade
+        # 主模型 dropout：位置与 models/SRGAN.py 的残差块保持一致（第二次 norm 之后）。
+        self.dropout = nn.Dropout3d(dropout) if dropout and dropout > 0 else nn.Identity()
 
     def forward(self, x, condition=None):
         residual = self.conv1(x)
         residual = self.act(self.norm1(residual))
         residual = self.conv2(residual)
         residual = self.norm2(residual, condition) if self.spade else self.norm2(residual)
+        residual = self.dropout(residual)
         return self.act(x + residual)
 
 
@@ -94,6 +97,8 @@ class SPADEGenerator3d(nn.Module):
         self.spade_last = bool(get("spade_last", False))
         hidden = int(get("spade_hidden", 16))
         group_size = int(get("spade_group_size", 4))
+        # 主模型 dropout：由 models/model.py 通过 --dropout/--dropout_where 写入。
+        dropout_p = float(get("dropout", 0.0) or 0.0)
         self.spade_hidden = hidden
         self.spade_group_size = group_size
         act = nn.ReLU(inplace=True) if activation == "ReLU" else nn.GELU()
@@ -122,7 +127,7 @@ class SPADEGenerator3d(nn.Module):
             nn.SiLU(inplace=True),
         )
         self.blocks = nn.ModuleList([
-            _ResidualBlock(self.inplanes, norm, act, i in selected, hidden, group_size)
+            _ResidualBlock(self.inplanes, norm, act, i in selected, hidden, group_size, dropout_p)
             for i in range(1, self.res_blk_num + 1)
         ])
         self.last_conv = nn.Conv3d(self.inplanes, self.inplanes, 3, padding=1)

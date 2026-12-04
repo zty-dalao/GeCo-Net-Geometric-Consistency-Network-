@@ -127,6 +127,11 @@ python train.py \
   并在日志中记录为 `l2_loss`。默认只惩罚二维及以上的参数（跳过偏置与归一化层）；
   加 `--l2_include_1d` 后一并惩罚。
 
+  **取值要小心**：本模型约 27.5M 参数，初始化时 `0.5 * sum(w^2) ≈ 2.8e3`（实测），
+  所以 `--l2_lambda=1e-4` 会带来约 `0.28` 的损失项，很可能远超数据损失（3D L1 通常
+  在 `1e-2` 量级），直接把权重压塌。合理量级是 **`1e-7 ~ 1e-5`，建议从 `1e-6` 起**。
+  开训后看日志里的 `l2_loss` 与 `mse_loss_3d + gd1_loss` 的比例，先控制在 5% 以内。
+
   它和 Adam 的 `weight_decay` 是两套机制，同时开启会叠加，建议只用其中一种；
   如果只是想要标准的权重衰减，改用 `AdamW(weight_decay=...)` 通常更省事。
 
@@ -139,8 +144,8 @@ python train.py \
   --fusion=ada \
   --start=0 --end=360 --nviews=20 --angle_sampling=uniform \
   --is_train \
-  --dropout=0.1 --dropout_where=latent,decoder \
-  --l2_lambda=1e-4
+  --dropout=0.1 --dropout_where=latent \
+  --l2_lambda=1e-6
 ```
 
 ## Evaluate

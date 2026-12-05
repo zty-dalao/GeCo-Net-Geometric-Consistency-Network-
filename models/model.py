@@ -131,6 +131,18 @@ class model(nn.Module):
         self.decoder = (SPADEGenerator3d(self.decoder_conf)
                         if decoder_arch == 'spade' else generator(self.decoder_conf)).to(device)
 
+        # 冻结 VQ-AE 码本支路：默认关闭，原层名称及旧 checkpoint 键不变。
+        self.vq_config = dict(model_conf.get('vq_fusion', {}))
+        self.vq_fusion = None
+        if self.vq_config.get('enabled', False):
+            from submodel.vqae_fusion import FrozenVQResidualFusion
+            if self.decoder.scale != 4:
+                raise ValueError('VQ fusion requires decoder scale=4')
+            self.vq_fusion = FrozenVQResidualFusion(
+                self.vq_config, channels=self.decoder_conf.inplanes).to(device)
+            if self.vq_fusion.after_block > self.decoder_conf.res_blk_num:
+                raise ValueError('vq_after_block exceeds decoder residual block count')
+
         # 原始代码：根据 fusion 选择一个传统实值 aggregator。
         # self.aggregator_conf = model_conf['aggregator']
         # if self.fusion == 'local':
@@ -295,7 +307,12 @@ class model(nn.Module):
         h = self.dropout_latent(h)                                  # 正则化：多视角聚合后的逐点特征 [C, N]
         outputs = h.reshape(1,-1,x,y,z)                             # ③ 低分辨率特征体积 [1, C, X/4, Y/4, Z/4]
         outputs = self.dropout_volume(outputs)                      # 正则化：送入 3D 解码器的特征体
-        outputs = self.decoder(outputs)[0,0,:,:,:].transpose(0,2)   # align with ITK-SNAP display format。 这里实际上是拿到针对单个点的，从其在不同视角上的对应点的特征向量，这些特征向量是在维度上进行拼接的
+        if self.vq_fusion is None:
+            outputs = self.decoder(outputs)
+        else:
+            outputs = self.decoder(outputs, feature_modifier=self.vq_fusion,
+                                   after_block=self.vq_fusion.after_block)
+        outputs = outputs[0,0,:,:,:].transpose(0,2)   # XYZ decoder features -> ZYX GT/ITK volume
                                                                     # ④ self.decoder(outputs)：★ decoder 3D 上采样 [1, 1, X, Y, Z]
                                                                     # [0,0,:,:,:].transpose(0,2)：⑤ 对齐 ITK-SNAP 显示格式
         outputs = self.last_layer_act(outputs)                      # ⑥ GELU/ReLU 激活 → 非负 μ

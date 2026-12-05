@@ -84,7 +84,7 @@ class generator(nn.Module):
         )
         return res_blk
 
-    def forward(self,x):
+    def forward(self,x, feature_modifier=None, after_block=2):
         # input stage
         x = self.in_blk(x)
 
@@ -95,6 +95,9 @@ class generator(nn.Module):
             x = self.res_blk_list[i](x)
             x = x + residual
             x = self.act(x)
+            # 可选冻结码本残差修正；放在已有块之后，不增加/重排原有块。
+            if feature_modifier is not None and i + 1 == after_block:
+                x = feature_modifier(x)
             residual = x
         x = self.res_blk_last(x)
         x = x + final_residual

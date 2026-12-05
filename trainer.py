@@ -4,6 +4,7 @@ from models.render import *
 from util.util_func import *
 import datetime
 import time
+import json
 from models.loss import *
 try:
     from torch.utils.tensorboard import SummaryWriter
@@ -92,11 +93,20 @@ class trainer():
         self.writer = SummaryWriter(self.tensorboard_path) if SummaryWriter is not None else None
         print('AMP:', 'enabled (float16 autocast + GradScaler)' if self.amp_enabled else 'disabled')
 
+        # 旧实验迁移到新增码本结构：只载入名称/形状匹配的原层，不恢复旧优化器。
+        init_checkpoint = getattr(args, 'init_checkpoint', None)
+        if init_checkpoint:
+            from submodel.vqae_fusion.weights import load_matching_main_weights
+            report = load_matching_main_weights(self.G_render, init_checkpoint)
+            with open(os.path.join(self.logs_path, 'init_weights_report.json'), 'w', encoding='utf-8') as stream:
+                json.dump(report, stream, ensure_ascii=False, indent=2)
+
         # lr scheduler & optimizer
         init_lr = conf.get_float('lr_sche.init_lr')
         step_size = conf.get_float('lr_sche.step_size') # 每 50 个 epoch 衰减一次
         gamma = conf.get_float('lr_sche.gamma')         # 每次衰减为原来的 0.5
-        self.G_optim = torch.optim.Adam(self.G_render.parameters(), lr=init_lr, )   # Adam 优化器，只优化 G_render（编码器 + 聚合器 + 3D 解码器）的全部参数
+        self.G_optim = torch.optim.Adam(
+            (p for p in self.G_render.parameters() if p.requires_grad), lr=init_lr)
         self.G_lr_scheduler = torch.optim.lr_scheduler.StepLR(self.G_optim, step_size=step_size,
                                                               gamma=gamma)  # StepLR，它是"按调用 step() 的次数"来衰减的。在 start() 里每个 epoch 结束调用一次 self.G_lr_scheduler.step()
 
@@ -132,6 +142,8 @@ class trainer():
             'G_render': self.G_render.state_dict(),
             'G_optim': self.G_optim.state_dict(),
             'G_lr_scheduler': self.G_lr_scheduler.state_dict(),
+            'scaler': self.scaler.state_dict(),
+            'vq_fusion_config': getattr(self.G_render, 'vq_config', {}),
         }
         torch.save(data, self.latest_model_path)
         if (epoch % self.save_interval == 0) or epoch == self.num_epochs - 1:
@@ -141,15 +153,27 @@ class trainer():
         data = None
         if resume_name is None:
             if os.path.exists(self.latest_model_path):
-                data = torch.load(self.latest_model_path, map_location=self.device)
+                data = torch.load(self.latest_model_path, map_location=self.device, weights_only=False)
         else:
             if os.path.exists(os.path.join(self.history_model_path, resume_name)):
-                data = torch.load(os.path.join(self.history_model_path, resume_name), map_location=self.device)
+                data = torch.load(os.path.join(self.history_model_path, resume_name), map_location=self.device, weights_only=False)
+        if data is None:
+            raise FileNotFoundError('Resume checkpoint not found; use --init_checkpoint PATH for old-model weight transfer')
         if data is not None:
-            if 'G_render' in data: self.G_render.load_state_dict(data['G_render'])
+            current_vq = getattr(self.G_render, 'vq_config', {})
+            saved_vq = data.get('vq_fusion_config', {})
+            for key in ('enabled', 'after_block', 'residual_scale', 'gt_align', 'align_weight'):
+                if current_vq.get('enabled', False) or saved_vq.get('enabled', False):
+                    if current_vq.get(key) != saved_vq.get(key):
+                        raise ValueError(f'Resume VQ setting differs: {key}; use identical arguments '
+                                         'or --init_checkpoint for a new experiment')
+            if 'G_render' not in data:
+                raise ValueError('Resume requires a full main-model checkpoint containing G_render')
+            self.G_render.load_state_dict(data['G_render'], strict=True)
             if 'iter' in data: self.begin_epochs = data['iter']
             if 'G_optim' in data: self.G_optim.load_state_dict(data['G_optim'])
             if 'G_lr_scheduler' in data: self.G_lr_scheduler.load_state_dict(data['G_lr_scheduler'])
+            if 'scaler' in data: self.scaler.load_state_dict(data['scaler'])
 
     def train_step(self, data, compute_ssim=False):
         device = self.device
@@ -170,6 +194,13 @@ class trainer():
         volume_resolution = torch.tensor(data['paras']['volume_resolution']).to(device).to(torch.int64)         # 各维度的体素数（如 [128, 128, 128]），转成 int64（后面 make_coords 用 torch.linspace 生成网格需要整数长度）。这个值决定了重建网格的采样点数
         
         loss_dict = {}
+
+        # GT teacher 仅训练时运行，先生成无梯度目标，再执行有梯度主分支。
+        # 输入为 ITK 的 ZYX 顺序、物理 mu 值；模块内完成训练归一化及 XYZ 对齐。
+        vq_fusion = getattr(self.G_render, 'vq_fusion', None)
+        if vq_fusion is not None:
+            with self.amp_context():
+                vq_fusion.prepare_teacher(volume_gt)
 
         '''
         这里对图像进行小波变换操作
@@ -199,6 +230,12 @@ class trainer():
         mse_loss_3d = self.mse_loss(volume_predict, volume_gt) * self.mse_lambda_3d
         loss_dict['mse_loss_3d'] = round(mse_loss_3d.item(), 8)
         G_loss = mse_loss_3d
+        if vq_fusion is not None:
+            for name, auxiliary_loss in vq_fusion.aux_losses.items():
+                G_loss = G_loss + auxiliary_loss
+                loss_dict[name] = float(auxiliary_loss.detach())
+            for name, value in vq_fusion.diagnostics.items():
+                loss_dict[name] = float(value)
 
         # gd loss，梯度损失
         if self.gd1_lambda > 0:
@@ -399,6 +436,11 @@ class trainer():
                 train_ssim_3d_clamp = 0
                 for train_data in self.train_data_loader:
                     train_losses = self.train_step(train_data, compute_ssim=compute_train_ssim)
+                    if self.writer is not None:
+                        for key, value in train_losses.items():
+                            if key.startswith('vq_'):
+                                self.writer.add_scalar('train/' + key, value,
+                                                       epoch * len(self.train_data_loader) + train_batch)
                     train_loss_str = fmt_loss_str(train_losses)
                     now = datetime.datetime.now()
                     f_train_ls = open(self.logs_path + '/train_ls.txt', mode='a')

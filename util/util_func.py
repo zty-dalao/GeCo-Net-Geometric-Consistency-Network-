@@ -13,8 +13,12 @@ def tensor2nii(tensor, dst_nii, spacing=None, origin=None):
     sitk.WriteImage(image, dst_nii)
 
 def data_norm(x):
-    # self normalization
-    return (x-x.min())/(x.max()-x.min())
+    # Constant/clamped predictions have zero range, especially at initialization.
+    # Preserve the existing normalization for nonconstant tensors/arrays.
+    span = x.max() - x.min()
+    denominator = (torch.where(span == 0, torch.ones_like(span), span)
+                   if torch.is_tensor(x) else np.where(span == 0, 1, span))
+    return (x - x.min()) / denominator
 
 def get_psnr(pred, target):
     """

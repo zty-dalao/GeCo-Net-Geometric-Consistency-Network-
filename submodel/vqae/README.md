@@ -177,6 +177,10 @@ python -m unittest submodel.vqae.test_repairs -v
 python -u -m submodel.vqae.train --run-name server_smoke --batch-size 1 --limit-volumes 1 --samples-per-volume 2 --val-limit-volumes 1 --val-samples-per-volume 1 --max-steps 2 --epochs 2 --log-interval 1 --save-interval 1
 ```
 
+主模型冻结码本接入已独立实现于 [`../vqae_fusion/README.md`](../vqae_fusion/README.md)。
+该方案复用本目录的码本与可选 GT Encoder，在原 Decoder 第 2 个残差块后加入
+`256→vq_dim→冻结码本→256` 残差修正；本目录的独立预训练流程不变。
+
 本地预检查覆盖 111 个 train、10 个 val、8 个 test 病例；没有交叉或缺失，体积均为256³。
 真实数据测试另覆盖 batch=2、num_workers=2、cosine、commitment warmup 和死码重启；6 次
 成功更新跨两个完整 epoch，包含固定验证、码字空间打乱消融和 TensorBoard。128³ patch

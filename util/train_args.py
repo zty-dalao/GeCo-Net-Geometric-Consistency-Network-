@@ -2,9 +2,14 @@ import os
 import argparse
 from pyhocon import ConfigFactory
 import datetime
+from submodel.vqae_fusion.args import add_vq_arguments, configure_vq
 def parse_args():
 
     parser = argparse.ArgumentParser()
+    add_vq_arguments(parser)
+    parser.add_argument('--init_checkpoint', default=None,
+                        help='warm start matching main layers; reset optimizer/scheduler/epoch; do not combine with --resume')
+    parser.add_argument('--init_lr', type=float, default=None, help='override initial learning rate (e.g. 1e-5 for fine tuning)')
     parser.add_argument("--batch_size", "-B", type=int, default=1, help="Object batch size | right now we only support 1 batch")
     parser.add_argument("--start", type=int, default=0, help="start scanning angle")  # it is recommended to use integer angle
     parser.add_argument("--end", type=int, default=360, help="end scanning angle")
@@ -141,6 +146,10 @@ def parse_args():
     )
 
     args = parser.parse_args()
+    if args.resume and args.init_checkpoint:
+        parser.error('--init_checkpoint and --resume are mutually exclusive')
+    if args.init_lr is not None and (not 0 < args.init_lr < float('inf')):
+        parser.error('--init_lr must be positive and finite')
 
     conf = ConfigFactory.parse_file(args.conf)
     if args.train_scale!=0:
@@ -150,6 +159,9 @@ def parse_args():
     conf.put("model.SRGAN.generator.spade_last", args.spade_last)
     conf.put("model.SRGAN.generator.spade_hidden", args.spade_hidden)
     conf.put("model.SRGAN.generator.spade_group_size", args.spade_group_size)
+    configure_vq(args, conf, parser)
+    if args.init_lr is not None:
+        conf.put('lr_sche.init_lr', args.init_lr)
     conf.put("model.fusion", args.fusion)
 
     # 原始代码：这里只把 fusion 写入配置，没有 qglobal 参数。
@@ -221,6 +233,9 @@ def parse_args():
                      'l2_include_1d: ', str(conf['train.G_loss.l2_include_1d']), '\n']
 
     exp_state = ''.join(exp_state_list) # 拼接并打印到终端（''.join(exp_state_list)）
+    exp_state += ('vq_fusion: ' + str(dict(conf['model.vq_fusion'])) + '\n'
+                  'init_checkpoint: ' + str(args.init_checkpoint) + '\n'
+                  'init_lr: ' + str(conf['lr_sche.init_lr']) + '\n')
     print(exp_state)
     logs_path = os.path.join(args.logs_path, args.name)
     os.makedirs(logs_path, exist_ok=True)   # 创建日志文件夹

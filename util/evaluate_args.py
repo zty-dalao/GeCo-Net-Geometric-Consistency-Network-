@@ -2,9 +2,15 @@ import os
 import argparse
 from pyhocon import ConfigFactory
 import datetime
+from submodel.vqae_fusion.args import add_vq_arguments, configure_vq
 def parse_args():
 
     parser = argparse.ArgumentParser()
+    add_vq_arguments(parser)
+    parser.add_argument('--checkpoint', default=None, help='explicit main-model checkpoint; otherwise use resume_name/latest')
+    parser.add_argument('--wavelet_transform_module_name', default='sample', choices=['sample', 'QWT'],
+                        help='projection preprocessing used during training')
+    parser.add_argument('--no-amp', action='store_true', help='disable CUDA inference autocast')
     parser.add_argument("--batch_size", "-B", type=int, default=1, help="Object batch size | right now we only support 1 batch")
     parser.add_argument("--start", type=int, default=0, help="start scanning angle")  # it is recommended to use integer angle
     parser.add_argument("--end", type=int, default=360, help="end scanning angle")
@@ -50,8 +56,11 @@ def parse_args():
     conf.put("model.SRGAN.generator.spade_last", args.spade_last)
     conf.put("model.SRGAN.generator.spade_hidden", args.spade_hidden)
     conf.put("model.SRGAN.generator.spade_group_size", args.spade_group_size)
+    configure_vq(args, conf, parser)
     if args.eval_scale==-1:
         args.eval_scale = args.train_scale  # if not set, use the same scale as training
+    if args.vq_fusion and args.eval_scale != conf.get_int('model.SRGAN.generator.scale'):
+        parser.error('VQ evaluation currently requires eval_scale == decoder/train_scale')
     conf.put("model.fusion", args.fusion)
     conf.put("model.encoder.q_variant", args.encoder_qvariant)
     conf.put("model.encoder.q_blocktype", args.encoder_qblocktype)

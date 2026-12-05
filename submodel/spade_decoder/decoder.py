@@ -143,7 +143,7 @@ class SPADEGenerator3d(nn.Module):
             self.up_blocks.append(_UpBlock(channel_in, channel_out, act))
         self.out_conv = nn.Conv3d(channel_out, 1, 3, padding=1)
 
-    def forward(self, x, condition=None):
+    def forward(self, x, condition=None, feature_modifier=None, after_block=2):
         # A caller may supply a geometry/confidence volume; otherwise use the
         # input feature volume as a safe, shape-compatible condition.
         if condition is None:
@@ -151,8 +151,10 @@ class SPADEGenerator3d(nn.Module):
         shared_condition = self.condition_trunk(condition)
         x = self.act(self.in_norm(self.in_conv(x)))
         initial = x
-        for block in self.blocks:
+        for index, block in enumerate(self.blocks, start=1):
             x = block(x, shared_condition)
+            if feature_modifier is not None and index == after_block:
+                x = feature_modifier(x)
         x = self.last_conv(x)
         x = self.last_norm(x, shared_condition) if self.spade_last else self.last_norm(x)
         x = self.act(x + initial)

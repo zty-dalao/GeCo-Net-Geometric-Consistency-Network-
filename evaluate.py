@@ -4,6 +4,7 @@ from util.evaluate_args import parse_args
 import datetime
 from models.model import model
 import torch.utils.data
+from submodel.wavelet_preprocess.wavelet_process import real_value_wavelet_transformer
 from models.render import *
 from util.util_func import *
 
@@ -21,14 +22,26 @@ def test_step():
     volume_gt = torch.clamp(volume_gt, clamp_min, clamp_max)
     volume_resolution = torch.tensor(data['paras']['volume_resolution']).to(device).to(torch.int64)
 
+    if str(device).startswith('cuda'):
+        torch.cuda.synchronize(device)
     start_time = datetime.datetime.now()
     # 2d projection encoding
-    G_render.encoder(src_images, src_poses)
+    if G_render.encoder_conf.dim_in == 1:
+        encoded_images = src_images
+    elif args.wavelet_transform_module_name == 'QWT':
+        encoded_images = quave_to_real(src_images)
+    else:
+        encoded_images = real_value_wavelet_transformer(src_images)
+    with torch.autocast(device_type=torch.device(device).type, dtype=torch.float16, enabled=amp_enabled):
+        G_render.encoder(encoded_images, src_poses)
     # 3d volume decoding
-    volume_predict = predict_3d_volume(model=G_render, volume_resolution=volume_resolution,
+    with torch.autocast(device_type=torch.device(device).type, dtype=torch.float16, enabled=amp_enabled):
+        volume_predict = predict_3d_volume(model=G_render, volume_resolution=volume_resolution,
                                         volume_origin=volume_origin, volume_phy=volume_phy,
                                         scale=args.eval_scale, device=device)
     volume_predict_clamp = torch.clamp(volume_predict, clamp_min, clamp_max)
+    if str(device).startswith('cuda'):
+        torch.cuda.synchronize(device)
     end_time = datetime.datetime.now()
     elapse_time = (end_time - start_time).total_seconds()
 
@@ -53,6 +66,11 @@ def fmt_loss_str(losses):
 if __name__ == '__main__':
     args, conf = parse_args()
     device = args.device
+    amp_enabled = str(device).startswith('cuda') and not args.no_amp
+    quave_to_real = None
+    if args.wavelet_transform_module_name == 'QWT':
+        from submodel.QWT.quave_to_real import QUAVEToRealChannels
+        quave_to_real = QUAVEToRealChannels(device=device)
 
     # logs
     # you can change uniform/random angle sampling, angle samping range, input views, scale (reconstruction resolution)
@@ -66,10 +84,14 @@ if __name__ == '__main__':
 
     # model
     G_render = model(model_conf=conf['model'], device=device)
-    if args.resume_name is not None:
+    if args.checkpoint:
+        model_path = args.checkpoint
+    elif args.resume_name is not None:
         model_path = os.path.join(checkpoints_path, 'ckpt_history', 'ckpt_'+args.resume_name)
-        data = torch.load(model_path, map_location=device)
-        G_render.load_state_dict(data['G_render'])
+    else:
+        model_path = os.path.join(checkpoints_path, 'ckpt_latest')
+    data = torch.load(model_path, map_location=device, weights_only=False)
+    G_render.load_state_dict(data['G_render'], strict=True)
 
     # dataset & dataloader
     evaluate_dataset = CBCTDataset(args, args.dataname)

@@ -87,6 +87,8 @@ def parse_args():
     parser.add_argument("--checkpoints_path",type=str,default="train/checkpoints",help="checkpoints output directory",)
     parser.add_argument("--visual_path",type=str,default="train/visuals",help="visualization output directory",)
     parser.add_argument("--epochs",type=int,default=500,help="number of epochs to train",)
+    parser.add_argument('--train_ssim_interval', type=int, default=None,
+                        help='compute training SSIM every N epochs, including epoch 0; default from conf (10)')
     parser.add_argument("--datadir", "-D", type=str, default='dataset/dental/syn_data', help="Dataset directory")
     parser.add_argument("--conf", "-c", type=str, default='conf/train.conf', help='Config file')
     parser.add_argument("--device", type=str, default='cuda', help='compute device')
@@ -97,6 +99,21 @@ def parse_args():
     parser.add_argument("--datatype", type=str, default="dental", help="data type dental | spine | Walnuts")
     parser.add_argument("--gd1_lambda", type=float, default=1.0, help='weight for gradient loss')
     parser.add_argument("--mse_lambda_2d", type=float, default=0.01, help='weight for projection loss') 
+
+    # Optional inference-time DiffVox refinement for periodic dental val/test.
+    parser.add_argument("--diffvox_steps", type=int, default=0, choices=range(0, 6),
+                        help="voxel-refinement updates during periodic dental val/test; 0 disables")
+    parser.add_argument("--diffvox_interval", type=int, default=10,
+                        help="run DiffVox every N epochs even if test runs more frequently")
+    parser.add_argument("--diffvox_root", type=str, default="../DiffVox")
+    parser.add_argument("--diffvox_lr", type=float, default=1e-4)
+    parser.add_argument("--diffvox_rays_per_step", type=int, default=16384)
+    parser.add_argument("--diffvox_n_points", type=int, default=300)
+    parser.add_argument("--diffvox_tv_coeff", type=float, default=0.1)
+    parser.add_argument("--diffvox_init_coeff", type=float, default=0.1)
+    parser.add_argument("--diffvox_seed", type=int, default=2026)
+    parser.add_argument("--diffvox_save_steps", action="store_true",
+                        help="save every periodic val/test refinement step as attenuation NIfTI")
 
     # ---- 正则化：dropout + 显式 L2 ----
     # 两个开关默认都关闭（0.0 / none），因此不改变原论文实验的默认行为。
@@ -146,10 +163,16 @@ def parse_args():
     )
 
     args = parser.parse_args()
+    if args.diffvox_steps and args.datatype != 'dental':
+        parser.error('--diffvox_steps currently supports only --datatype=dental')
+    if args.diffvox_interval < 1:
+        parser.error('--diffvox_interval must be positive')
     if args.resume and args.init_checkpoint:
         parser.error('--init_checkpoint and --resume are mutually exclusive')
     if args.init_lr is not None and (not 0 < args.init_lr < float('inf')):
         parser.error('--init_lr must be positive and finite')
+    if args.train_ssim_interval is not None and args.train_ssim_interval < 1:
+        parser.error('--train_ssim_interval must be >=1')
 
     conf = ConfigFactory.parse_file(args.conf)
     if args.train_scale!=0:
@@ -162,6 +185,8 @@ def parse_args():
     configure_vq(args, conf, parser)
     if args.init_lr is not None:
         conf.put('lr_sche.init_lr', args.init_lr)
+    if args.train_ssim_interval is not None:
+        conf.put('train.print.train_ssim_interval', args.train_ssim_interval)
     conf.put("model.fusion", args.fusion)
 
     # 原始代码：这里只把 fusion 写入配置，没有 qglobal 参数。
@@ -230,11 +255,17 @@ def parse_args():
                      'dropout: ', str(conf['model.dropout']), '\n',
                      'dropout_where: ', str(conf['model.dropout_where']), '\n',
                      'l2_lambda: ', str(conf['train.G_loss.l2_lambda']), '\n',
-                     'l2_include_1d: ', str(conf['train.G_loss.l2_include_1d']), '\n']
+                      'l2_include_1d: ', str(conf['train.G_loss.l2_include_1d']), '\n',
+                      'diffvox steps: ', str(args.diffvox_steps), '\n',
+                      'diffvox interval: ', str(args.diffvox_interval), '\n',
+                      'diffvox lr: ', str(args.diffvox_lr), '\n',
+                      'diffvox rays per step: ', str(args.diffvox_rays_per_step), '\n',
+                      'diffvox n points: ', str(args.diffvox_n_points), '\n']
 
     exp_state = ''.join(exp_state_list) # 拼接并打印到终端（''.join(exp_state_list)）
     exp_state += ('vq_fusion: ' + str(dict(conf['model.vq_fusion'])) + '\n'
                   'init_checkpoint: ' + str(args.init_checkpoint) + '\n'
+                  'train_ssim_interval: ' + str(conf['train.print.train_ssim_interval']) + '\n'
                   'init_lr: ' + str(conf['lr_sche.init_lr']) + '\n')
     print(exp_state)
     logs_path = os.path.join(args.logs_path, args.name)

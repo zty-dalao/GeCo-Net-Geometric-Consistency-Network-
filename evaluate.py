@@ -7,10 +7,12 @@ import torch.utils.data
 from submodel.wavelet_preprocess.wavelet_process import real_value_wavelet_transformer
 from models.render import *
 from util.util_func import *
+from tools.diffvox_refine import refine_volume_with_diffvox
 
 def test_step():
     # data loading
-    src_images = data["images"].to(device=device).squeeze(0)
+    raw_src_images = data["images"].to(device=device).squeeze(0)
+    src_images = raw_src_images
     if args.expnorm:
         src_images = torch.exp(-src_images/divide) 
     src_poses = data["poses"].to(device=device).squeeze(0)
@@ -45,6 +47,51 @@ def test_step():
     end_time = datetime.datetime.now()
     elapse_time = (end_time - start_time).total_seconds()
 
+    diffvox_records = []
+    diffvox_time = 0.0
+    volume_refined = None
+    spacing = tuple((volume_phy / (volume_resolution.to(torch.float32) - 1)).cpu().tolist())
+    origin = tuple(volume_origin.cpu().tolist())
+    if args.diffvox_steps > 0:
+        diffvox_dir = os.path.join(visual_path, obj_index, 'volume', 'diffvox')
+        os.makedirs(diffvox_dir, exist_ok=True)
+
+        def save_diffvox_step(record, step_volume):
+            print('[DiffVox] object:', obj_index,
+                  'step:', record.step,
+                  'projection_before:', round(record.projection_loss, 8),
+                  'projection_after:', round(record.projection_loss_after, 8),
+                  'seconds:', round(record.elapsed_seconds, 3))
+            if args.diffvox_save_steps:
+                tensor2nii(
+                    step_volume,
+                    os.path.join(diffvox_dir, f'step_{record.step:02d}_mu.nii.gz'),
+                    spacing=spacing,
+                    origin=origin,
+                )
+
+        refine_start = datetime.datetime.now()
+        volume_refined, diffvox_records = refine_volume_with_diffvox(
+            initial_volume_zyx=volume_predict_clamp,
+            projections=raw_src_images,
+            poses=src_poses,
+            volume_origin=volume_origin,
+            volume_phy=volume_phy,
+            steps=args.diffvox_steps,
+            lr=args.diffvox_lr,
+            rays_per_step=args.diffvox_rays_per_step,
+            n_points=args.diffvox_n_points,
+            tv_coeff=args.diffvox_tv_coeff,
+            init_coeff=args.diffvox_init_coeff,
+            clamp_max=clamp_max,
+            diffvox_root=args.diffvox_root,
+            seed=args.diffvox_seed,
+            step_callback=save_diffvox_step,
+        )
+        if str(device).startswith('cuda'):
+            torch.cuda.synchronize(device)
+        diffvox_time = (datetime.datetime.now() - refine_start).total_seconds()
+
     # record the reconstructed volume
     volume_gt_nii = visual_path + '/' + obj_index + '/volume/volume_gt.nii.gz'
     volume_predict_nii = visual_path + '/' + obj_index + '/volume/volume_predict.nii.gz'
@@ -52,12 +99,38 @@ def test_step():
     volume_predict_hu = mu2ct(volume_predict)
     tensor2nii(volume_gt_hu, volume_gt_nii)
     tensor2nii(volume_predict_hu, volume_predict_nii) # record original volume rather than clamped volume for analysis convinience
+    tensor2nii(
+        volume_predict_clamp,
+        visual_path + '/' + obj_index + '/volume/volume_predict_mu.nii.gz',
+        spacing=spacing,
+        origin=origin,
+    )
+    if volume_refined is not None:
+        tensor2nii(
+            volume_refined,
+            visual_path + '/' + obj_index + '/volume/volume_predict_diffvox_mu.nii.gz',
+            spacing=spacing,
+            origin=origin,
+        )
+        tensor2nii(
+            mu2ct(volume_refined),
+            visual_path + '/' + obj_index + '/volume/volume_predict_diffvox.nii.gz',
+            spacing=spacing,
+            origin=origin,
+        )
 
     loss_dict = {'obj_index':obj_index}
     loss_dict['elapse_time'] = elapse_time
+    if diffvox_records:
+        loss_dict['diffvox_time'] = diffvox_time
+        loss_dict['diffvox_proj_before'] = round(diffvox_records[-1].projection_loss, 8)
+        loss_dict['diffvox_proj_after'] = round(diffvox_records[-1].projection_loss_after, 8)
     # calculate metrics with clamped volume for more accurate evaluation
     loss_dict['psnr_3d_clamp'] = round(get_psnr(data_norm(volume_predict_clamp), data_norm(volume_gt)), 8)
     loss_dict['ssim_3d_clamp'] = round(get_ssim_3d(data_norm(volume_predict_clamp), data_norm(volume_gt), data_range=1), 8)
+    if volume_refined is not None:
+        loss_dict['psnr_3d_diffvox'] = round(get_psnr(data_norm(volume_refined), data_norm(volume_gt)), 8)
+        loss_dict['ssim_3d_diffvox'] = round(get_ssim_3d(data_norm(volume_refined), data_norm(volume_gt), data_range=1), 8)
     return loss_dict
 
 def fmt_loss_str(losses):
@@ -75,6 +148,8 @@ if __name__ == '__main__':
     # logs
     # you can change uniform/random angle sampling, angle samping range, input views, scale (reconstruction resolution)
     prefix = args.angle_sampling + '_start_' + str(args.start) + '_end_' + str(args.end) + '_nviews_' + str(args.nviews) + '_scale_' + str(args.eval_scale)
+    if args.diffvox_steps:
+        prefix += '_diffvox_steps_' + str(args.diffvox_steps) + '_lr_' + str(args.diffvox_lr)
     logs_path = os.path.join(args.logs_path, args.name, prefix)
     os.makedirs(logs_path, exist_ok=True)
     visual_path = os.path.join(args.visual_path, args.name, prefix)
@@ -120,6 +195,8 @@ if __name__ == '__main__':
 
     psnr_3d_clamp_list = []
     ssim_3d_clamp_list = []
+    psnr_3d_diffvox_list = []
+    ssim_3d_diffvox_list = []
     with torch.no_grad():
         for data in evaluate_data_loader:
             obj_index = data["obj_index"][0]
@@ -131,6 +208,9 @@ if __name__ == '__main__':
             # batch logs
             psnr_3d_clamp_list.append(test_losses['psnr_3d_clamp'])
             ssim_3d_clamp_list.append(test_losses['ssim_3d_clamp'])          
+            if 'psnr_3d_diffvox' in test_losses:
+                psnr_3d_diffvox_list.append(test_losses['psnr_3d_diffvox'])
+                ssim_3d_diffvox_list.append(test_losses['ssim_3d_diffvox'])
             f_test_psnr_batch = open(logs_path + '/metric_batch.txt', mode='a')
             f_test_psnr_batch.write(now.strftime('%Y-%m-%d %H:%M:%S') + test_loss_str + '\n')
             f_test_psnr_batch.close()
@@ -140,6 +220,11 @@ if __name__ == '__main__':
         avg_dict['psnr_3d_clamp_std'] = np.std(psnr_3d_clamp_list)
         avg_dict['ssim_3d_clamp_mean'] = np.mean(ssim_3d_clamp_list)
         avg_dict['ssim_3d_clamp_std'] = np.std(ssim_3d_clamp_list)
+        if psnr_3d_diffvox_list:
+            avg_dict['psnr_3d_diffvox_mean'] = np.mean(psnr_3d_diffvox_list)
+            avg_dict['psnr_3d_diffvox_std'] = np.std(psnr_3d_diffvox_list)
+            avg_dict['ssim_3d_diffvox_mean'] = np.mean(ssim_3d_diffvox_list)
+            avg_dict['ssim_3d_diffvox_std'] = np.std(ssim_3d_diffvox_list)
         avg_dict_str = fmt_loss_str(avg_dict)
 
         now = datetime.datetime.now()

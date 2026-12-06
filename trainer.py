@@ -2,14 +2,18 @@ import os.path
 import torch.utils.data
 from models.render import *
 from util.util_func import *
+from tools.diffvox_refine import refine_volume_with_diffvox
 import datetime
 import time
 import json
+import warnings
 from models.loss import *
+TENSORBOARD_IMPORT_ERROR = None
 try:
     from torch.utils.tensorboard import SummaryWriter
-except ImportError:
+except ImportError as exc:
     SummaryWriter = None
+    TENSORBOARD_IMPORT_ERROR = str(exc)
 
 '''引入小波变换模块'''
 from submodel.wavelet_preprocess.wavelet_process import real_value_wavelet_transformer 
@@ -41,6 +45,8 @@ class trainer():
         self.val_interval = conf.get_int('train.print.val_interval')    # 每隔多少 epoch 验证一次
         self.test_interval = conf.get_int('train.print.test_interval')  # 每隔多少 epoch 测试一次
         self.train_ssim_interval = conf.get_int('train.print.train_ssim_interval')
+        if self.train_ssim_interval < 1:
+            raise ValueError('train_ssim_interval must be a positive integer')
 
         # loss lambda
         self.mse_lambda_2d = conf.get_float('train.G_loss.mse_lambda_2d')
@@ -90,7 +96,16 @@ class trainer():
         self.checkpoints_path = os.path.join(args.checkpoints_path, args.name)
         os.makedirs(self.checkpoints_path, exist_ok=True)
         self.tensorboard_path = os.path.join(self.logs_path, 'tensorboard')
-        self.writer = SummaryWriter(self.tensorboard_path) if SummaryWriter is not None else None
+        self.writer = (SummaryWriter(self.tensorboard_path, flush_secs=10)
+                       if SummaryWriter is not None else None)
+        if self.writer is not None:
+            print('TensorBoard logdir:', os.path.abspath(self.tensorboard_path))
+            print(f'TensorBoard: train PSNR per batch/epoch; train SSIM every '
+                  f'{self.train_ssim_interval} epoch(s), including epoch 0')
+        else:
+            warnings.warn('TensorBoard logging disabled: ' + str(TENSORBOARD_IMPORT_ERROR) +
+                          '. Install in this Python environment: python -m pip install tensorboard',
+                          RuntimeWarning)
         print('AMP:', 'enabled (float16 autocast + GradScaler)' if self.amp_enabled else 'disabled')
 
         # 旧实验迁移到新增码本结构：只载入名称/形状匹配的原层，不恢复旧优化器。
@@ -303,10 +318,11 @@ class trainer():
         self.G_render.train()
         return loss_dict
 
-    def test_step(self, data):
+    def test_step(self, data, run_diffvox=False, split='eval', epoch=None):
         device = self.device
         # data loading
-        src_images = data["images"].to(device=device).squeeze(0)
+        raw_src_images = data["images"].to(device=device).squeeze(0)
+        src_images = raw_src_images
         if self.expnorm:
             src_images = torch.exp(-src_images/self.divide)
         src_poses = data["poses"].to(device=device).squeeze(0)
@@ -361,6 +377,58 @@ class trainer():
         loss_dict['inference_time_sec'] = inference_time_sec
         loss_dict['inference_voxels'] = int(volume_predict.numel())
         loss_dict['inference_voxels_per_sec'] = float(volume_predict.numel()) / max(inference_time_sec, 1e-6)
+
+        if run_diffvox:
+            spacing = tuple((volume_phy / (volume_resolution.to(torch.float32) - 1)).cpu().tolist())
+            origin = tuple(volume_origin.cpu().tolist())
+
+            def save_diffvox_step(record, step_volume):
+                print('[DiffVox]', split, 'epoch:', epoch, 'object:', obj_index,
+                      'step:', record.step,
+                      'projection_before:', round(record.projection_loss, 8),
+                      'projection_after:', round(record.projection_loss_after, 8))
+                if self.args.diffvox_save_steps:
+                    output_dir = os.path.join(
+                        self.visual_path, 'diffvox', split,
+                        'epoch_' + str(epoch), obj_index,
+                    )
+                    os.makedirs(output_dir, exist_ok=True)
+                    tensor2nii(
+                        step_volume,
+                        os.path.join(output_dir, f'step_{record.step:02d}_mu.nii.gz'),
+                        spacing=spacing,
+                        origin=origin,
+                    )
+
+            refine_start = time.perf_counter()
+            volume_refined, records = refine_volume_with_diffvox(
+                initial_volume_zyx=volume_predict_clamp,
+                projections=raw_src_images,
+                poses=src_poses,
+                volume_origin=volume_origin,
+                volume_phy=volume_phy,
+                steps=self.args.diffvox_steps,
+                lr=self.args.diffvox_lr,
+                rays_per_step=self.args.diffvox_rays_per_step,
+                n_points=self.args.diffvox_n_points,
+                tv_coeff=self.args.diffvox_tv_coeff,
+                init_coeff=self.args.diffvox_init_coeff,
+                clamp_max=self.clamp_max,
+                diffvox_root=self.args.diffvox_root,
+                seed=self.args.diffvox_seed,
+                step_callback=save_diffvox_step,
+            )
+            if self.amp_enabled:
+                torch.cuda.synchronize(device)
+            loss_dict['diffvox_time_sec'] = time.perf_counter() - refine_start
+            loss_dict['diffvox_proj_before'] = round(records[-1].projection_loss, 8)
+            loss_dict['diffvox_proj_after'] = round(records[-1].projection_loss_after, 8)
+            loss_dict['psnr_3d_diffvox'] = round(
+                get_psnr(data_norm(volume_refined), data_norm(volume_gt)), 8
+            )
+            loss_dict['ssim_3d_diffvox'] = round(
+                get_ssim_3d(data_norm(volume_refined), data_norm(volume_gt), data_range=1), 8
+            )
 
         return loss_dict
 
@@ -437,10 +505,15 @@ class trainer():
                 for train_data in self.train_data_loader:
                     train_losses = self.train_step(train_data, compute_ssim=compute_train_ssim)
                     if self.writer is not None:
+                        global_step = epoch * len(self.train_data_loader) + train_batch
+                        # Individual samples are visible before the first epoch
+                        # finishes; keep epoch-mean tags on a separate x axis.
+                        for key in ('psnr_3d_clamp', 'ssim_3d_clamp'):
+                            if key in train_losses:
+                                self.writer.add_scalar('train_batch/' + key, train_losses[key], global_step)
                         for key, value in train_losses.items():
                             if key.startswith('vq_'):
-                                self.writer.add_scalar('train/' + key, value,
-                                                       epoch * len(self.train_data_loader) + train_batch)
+                                self.writer.add_scalar('train/' + key, value, global_step)
                     train_loss_str = fmt_loss_str(train_losses)
                     now = datetime.datetime.now()
                     f_train_ls = open(self.logs_path + '/train_ls.txt', mode='a')
@@ -476,6 +549,7 @@ class trainer():
                     self.writer.add_scalar('train/psnr_3d_clamp', train_psnr_3d_clamp, epoch)
                     if compute_train_ssim:
                         self.writer.add_scalar('train/ssim_3d_clamp', train_ssim_3d_clamp, epoch)
+                    self.writer.flush()
 
                 # network saving
                 print("saving network & optimizer")
@@ -484,15 +558,25 @@ class trainer():
                 # validate with the val dataset
                 if ((epoch % self.val_interval == 0) and (epoch > 0)) or epoch == self.num_epochs - 1:
                     print('Network validating')
+                    run_val_diffvox = (self.args.diffvox_steps > 0 and
+                                       (epoch % self.args.diffvox_interval == 0 or
+                                        epoch == self.num_epochs - 1))
                     val_batch = 0
                     val_psnr_3d_clamp = 0
                     val_ssim_3d_clamp = 0
+                    val_diffvox_batch = 0
+                    val_psnr_3d_diffvox = 0
+                    val_ssim_3d_diffvox = 0
+                    val_diffvox_time_sec = 0.0
                     val_inference_time_sec = 0.0
                     val_inference_voxels = 0
                     for val_data in self.val_data_loader:
                         self.G_render.eval()
                         with torch.no_grad():
-                            val_losses = self.test_step(val_data)
+                            val_losses = self.test_step(
+                                val_data, run_diffvox=run_val_diffvox,
+                                split='val', epoch=epoch,
+                            )
                         self.G_render.train()
                         val_loss_str = fmt_loss_str(val_losses)
                         now = datetime.datetime.now()
@@ -510,6 +594,11 @@ class trainer():
                         val_ssim_3d_clamp = val_ssim_3d_clamp + val_losses['ssim_3d_clamp']
                         val_inference_time_sec += val_losses['inference_time_sec']
                         val_inference_voxels += val_losses['inference_voxels']
+                        if 'psnr_3d_diffvox' in val_losses:
+                            val_diffvox_batch += 1
+                            val_psnr_3d_diffvox += val_losses['psnr_3d_diffvox']
+                            val_ssim_3d_diffvox += val_losses['ssim_3d_diffvox']
+                            val_diffvox_time_sec += val_losses['diffvox_time_sec']
 
                     # epoch psnr
                     val_psnr_3d_clamp = val_psnr_3d_clamp / val_batch
@@ -517,6 +606,10 @@ class trainer():
                     val_ssim_3d_clamp = val_ssim_3d_clamp / val_batch
                     val_avg_inference_time_sec = val_inference_time_sec / val_batch
                     val_inference_voxels_per_sec = val_inference_voxels / max(val_inference_time_sec, 1e-6)
+                    if val_diffvox_batch:
+                        val_psnr_3d_diffvox /= val_diffvox_batch
+                        val_ssim_3d_diffvox /= val_diffvox_batch
+                        val_avg_diffvox_time_sec = val_diffvox_time_sec / val_diffvox_batch
 
                     now = datetime.datetime.now()
                     f_val_psnr = open(self.logs_path + '/val_metric.txt', mode='a')
@@ -524,7 +617,11 @@ class trainer():
                         now.strftime('%Y-%m-%d %H:%M:%S') + ' Epoch:' + str(epoch) + ' val_psnr_3d_clamp:' + str(val_psnr_3d_clamp) + 
                         ' val_ssim_3d_clamp:' + str(val_ssim_3d_clamp) +
                         ' val_avg_inference_time_sec:' + str(val_avg_inference_time_sec) +
-                        ' val_inference_voxels_per_sec:' + str(val_inference_voxels_per_sec) + '\n')
+                        ' val_inference_voxels_per_sec:' + str(val_inference_voxels_per_sec) +
+                        ((' val_psnr_3d_diffvox:' + str(val_psnr_3d_diffvox) +
+                          ' val_ssim_3d_diffvox:' + str(val_ssim_3d_diffvox) +
+                          ' val_avg_diffvox_time_sec:' + str(val_avg_diffvox_time_sec))
+                         if val_diffvox_batch else '') + '\n')
                     f_val_psnr.close()
                     print("*** validate:", now.strftime('%Y-%m-%d %H:%M:%S'), "Epoch:", epoch, 'val_psnr_3d_clamp:', str(val_psnr_3d_clamp), 
                           'val_ssim_3d_clamp:'+ str(val_ssim_3d_clamp),
@@ -535,20 +632,34 @@ class trainer():
                         self.writer.add_scalar('val/ssim_3d_clamp', val_ssim_3d_clamp, epoch)
                         self.writer.add_scalar('val/inference_time_sec', val_avg_inference_time_sec, epoch)
                         self.writer.add_scalar('val/inference_voxels_per_sec', val_inference_voxels_per_sec, epoch)
+                        if val_diffvox_batch:
+                            self.writer.add_scalar('val/psnr_3d_diffvox', val_psnr_3d_diffvox, epoch)
+                            self.writer.add_scalar('val/ssim_3d_diffvox', val_ssim_3d_diffvox, epoch)
+                            self.writer.add_scalar('val/diffvox_time_sec', val_avg_diffvox_time_sec, epoch)
 
                 # test with the test dataset every epoch by default; the
                 # dataset-level mean PSNR/SSIM is accumulated below.
                 if (epoch % self.test_interval == 0) or epoch == self.num_epochs - 1:
                     print('Network Testing')
+                    run_test_diffvox = (self.args.diffvox_steps > 0 and
+                                        (epoch % self.args.diffvox_interval == 0 or
+                                         epoch == self.num_epochs - 1))
                     test_batch = 0
                     test_psnr_3d_clamp = 0
                     test_ssim_3d_clamp = 0
+                    test_diffvox_batch = 0
+                    test_psnr_3d_diffvox = 0
+                    test_ssim_3d_diffvox = 0
+                    test_diffvox_time_sec = 0.0
                     test_inference_time_sec = 0.0
                     test_inference_voxels = 0
                     for test_data in self.test_data_loader:
                         self.G_render.eval()
                         with torch.no_grad():
-                            test_losses = self.test_step(test_data)
+                            test_losses = self.test_step(
+                                test_data, run_diffvox=run_test_diffvox,
+                                split='test', epoch=epoch,
+                            )
                         self.G_render.train()
                         test_loss_str = fmt_loss_str(test_losses)
                         now = datetime.datetime.now()
@@ -566,6 +677,11 @@ class trainer():
                         test_ssim_3d_clamp = test_ssim_3d_clamp + test_losses['ssim_3d_clamp']
                         test_inference_time_sec += test_losses['inference_time_sec']
                         test_inference_voxels += test_losses['inference_voxels']
+                        if 'psnr_3d_diffvox' in test_losses:
+                            test_diffvox_batch += 1
+                            test_psnr_3d_diffvox += test_losses['psnr_3d_diffvox']
+                            test_ssim_3d_diffvox += test_losses['ssim_3d_diffvox']
+                            test_diffvox_time_sec += test_losses['diffvox_time_sec']
 
                     # epoch psnr
                     test_psnr_3d_clamp = test_psnr_3d_clamp / test_batch
@@ -573,6 +689,10 @@ class trainer():
                     test_ssim_3d_clamp = test_ssim_3d_clamp / test_batch
                     test_avg_inference_time_sec = test_inference_time_sec / test_batch
                     test_inference_voxels_per_sec = test_inference_voxels / max(test_inference_time_sec, 1e-6)
+                    if test_diffvox_batch:
+                        test_psnr_3d_diffvox /= test_diffvox_batch
+                        test_ssim_3d_diffvox /= test_diffvox_batch
+                        test_avg_diffvox_time_sec = test_diffvox_time_sec / test_diffvox_batch
 
                     now = datetime.datetime.now()
                     f_test_psnr = open(self.logs_path + '/test_metric.txt', mode='a')
@@ -580,7 +700,11 @@ class trainer():
                         now.strftime('%Y-%m-%d %H:%M:%S') + ' Epoch:' + str(epoch) + ' test_psnr_3d_clamp:' + str(test_psnr_3d_clamp) + 
                         ' test_ssim_3d_clamp:'+ str(test_ssim_3d_clamp) +
                         ' test_avg_inference_time_sec:' + str(test_avg_inference_time_sec) +
-                        ' test_inference_voxels_per_sec:' + str(test_inference_voxels_per_sec) + '\n')
+                        ' test_inference_voxels_per_sec:' + str(test_inference_voxels_per_sec) +
+                        ((' test_psnr_3d_diffvox:' + str(test_psnr_3d_diffvox) +
+                          ' test_ssim_3d_diffvox:' + str(test_ssim_3d_diffvox) +
+                          ' test_avg_diffvox_time_sec:' + str(test_avg_diffvox_time_sec))
+                         if test_diffvox_batch else '') + '\n')
                     f_test_psnr.close()
                     print("*** test:", now.strftime('%Y-%m-%d %H:%M:%S'), "Epoch:", epoch, 'test_psnr_3d_clamp:', str(test_psnr_3d_clamp), 
                     'test_ssim_3d_clamp:', str(test_ssim_3d_clamp),
@@ -591,8 +715,14 @@ class trainer():
                         self.writer.add_scalar('test/ssim_3d_clamp', test_ssim_3d_clamp, epoch)
                         self.writer.add_scalar('test/inference_time_sec', test_avg_inference_time_sec, epoch)
                         self.writer.add_scalar('test/inference_voxels_per_sec', test_inference_voxels_per_sec, epoch)
+                        if test_diffvox_batch:
+                            self.writer.add_scalar('test/psnr_3d_diffvox', test_psnr_3d_diffvox, epoch)
+                            self.writer.add_scalar('test/ssim_3d_diffvox', test_ssim_3d_diffvox, epoch)
+                            self.writer.add_scalar('test/diffvox_time_sec', test_avg_diffvox_time_sec, epoch)
 
                 # lr schedule
+                if self.writer is not None:
+                    self.writer.flush()
                 self.G_lr_scheduler.step()
 
                 # visualization with the visual dataset during training when meet the epoch condition

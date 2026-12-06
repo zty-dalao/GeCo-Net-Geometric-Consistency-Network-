@@ -129,6 +129,28 @@ python evaluate.py -n=dental_5view_vq_align --nviews=5 --fusion=ada \
 训练 `train_ls.txt` 和 TensorBoard `train/vq_*` 记录加权 `vq_align_loss`、码字 perplexity、当前活跃码字数和量化误差。
 teacher 默认全程辅助，不会自动过几个 epoch 注销；`--vq_align_weight=0` 保留结构但跳过 teacher 计算。
 
+### TensorBoard 中的训练 PSNR / SSIM
+
+无需另加开启 TensorBoard 的参数，安装依赖后自动写入 `train/logs/<name>/tensorboard`。
+启动时会打印绝对日志路径，依赖缺失会明确警告；事件文件默认最多约 10 秒刷新，每个训练 epoch 结束主动 flush。
+
+| 曲线 | 写入时机 | 横轴 |
+|---|---|---|
+| `train_batch/psnr_3d_clamp` | 每个训练 batch 后 | 全局 batch step |
+| `train_batch/ssim_3d_clamp` | 计算训练 SSIM 的 epoch 内，每个 batch 后 | 全局 batch step |
+| `train/psnr_3d_clamp` | 完整训练 epoch 结束，取该 epoch 样本均值 | epoch |
+| `train/ssim_3d_clamp` | 计算训练 SSIM 的 epoch 结束，取均值 | epoch |
+
+SSIM 默认在 epoch `0,10,20,...` 计算。传 `--train_ssim_interval=1` 可改为每个 epoch；
+三维 SSIM 会增加计算耗时。PSNR 每个 epoch 都计算，不受此参数限制。
+这些指标沿用原实现：训练样本在本次优化更新后切换 eval 重新预测，预测 clamp 后分别归一化计算。
+
+```bash
+tensorboard --logdir ./train/logs --port 6006
+```
+
+按实验名筛选 run，再查看 Scalars 中的上述标签。epoch 平均曲线在首个 epoch 完成前不会出现。
+
 ## 检查
 
 ```bash

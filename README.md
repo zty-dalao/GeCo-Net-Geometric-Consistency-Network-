@@ -155,6 +155,46 @@ Once the above training converged, you could run the following command to evalua
 
 In this way, it would test the model with 20 input views uniformly spaced within [0, 360) on dental dataset. The downsampling rate during evaluation S=4. Resumed from 200 epoch. You may modify these hyperparameters to evaluate your own model.
 
+Standalone evaluation must use the same projection preprocessing and model construction flags as training. For a checkpoint trained with QWT and dropout, append for example `--wavelet_transform_module_name=QWT --dropout=0.1 --dropout_where=latent`. `G_render.eval()` disables stochastic dropout during evaluation, as expected; the dropout flags reproduce and log the trained model layout rather than enabling random masking at test time.
+
+### Dental val/test inference-time DiffVox refinement
+
+`evaluate.py` can optionally keep the feed-forward dental reconstruction in memory and run 1--5 conservative DiffVox-style voxel updates against the raw sparse projections. This is restricted to `--dataname=val` or `test`; the main network's training gradients are unchanged. One step is one balanced multi-view ray minibatch and one Adam update, not a full pass through all detector pixels.
+
+The same flags are also available on `train.py`. During training, the main network is trained normally; DiffVox is invoked only after the feed-forward reconstructions inside the periodic val/test loops. `--diffvox_interval=10` keeps refinement at epochs 10, 20, ... (and the final epoch), even though the current configuration runs the unrefined test metrics more frequently. DiffVox never contributes gradients to the main network.
+
+The local DiffVox checkout is expected at `../DiffVox`. DiffDRR 0.6.1 and TorchIO must be installed in the same environment without replacing the existing PyTorch build. Example for three refinement steps:
+
+```bash
+python evaluate.py \
+  -n=<Expname> \
+  -D=./dataset/dental/syn_data \
+  --datatype=dental --dataname=test \
+  --train_scale=4 --eval_scale=4 --fusion=ada \
+  --start=0 --end=360 --nviews=20 --angle_sampling=uniform \
+  --resume_name=200 \
+  --diffvox_steps=3 \
+  --diffvox_root=../DiffVox \
+  --diffvox_lr=0.0001 \
+  --diffvox_rays_per_step=16384 \
+  --diffvox_n_points=300 \
+  --diffvox_tv_coeff=0.1 \
+  --diffvox_init_coeff=0.1
+```
+
+The original output remains `volume_predict.nii.gz`. The refinement additionally writes `volume_predict_mu.nii.gz`, `volume_predict_diffvox_mu.nii.gz`, and `volume_predict_diffvox.nii.gz`. Add `--diffvox_save_steps` only when every intermediate attenuation volume is needed.
+
+For periodic refinement while training, append for example:
+
+```bash
+python train.py <existing training arguments> --is_train \
+  --diffvox_steps=3 \
+  --diffvox_interval=10 \
+  --diffvox_root=../DiffVox
+```
+
+Periodic val/test records include both `psnr_3d_clamp` / `ssim_3d_clamp` and `psnr_3d_diffvox` / `ssim_3d_diffvox`. Intermediate volumes remain in memory unless `--diffvox_save_steps` is passed.
+
 You can also take a quick verification with the pretrained weights. Just find them in the [Hugging Face](https://huggingface.co/datasets/Zhentao-Liu/TMI2024_SVCT_dataset).
 
 ## Related Links

@@ -10,6 +10,10 @@ def parse_args():
     parser.add_argument('--checkpoint', default=None, help='explicit main-model checkpoint; otherwise use resume_name/latest')
     parser.add_argument('--wavelet_transform_module_name', default='sample', choices=['sample', 'QWT'],
                         help='projection preprocessing used during training')
+    parser.add_argument('--dropout', type=float, default=0.0,
+                        help='dropout probability used to construct the trained model; eval() disables sampling')
+    parser.add_argument('--dropout_where', type=str, default='latent',
+                        help='training dropout sites: encoder,latent,volume,decoder | all | none')
     parser.add_argument('--no-amp', action='store_true', help='disable CUDA inference autocast')
     parser.add_argument("--batch_size", "-B", type=int, default=1, help="Object batch size | right now we only support 1 batch")
     parser.add_argument("--start", type=int, default=0, help="start scanning angle")  # it is recommended to use integer angle
@@ -35,6 +39,20 @@ def parse_args():
     parser.add_argument("--resume_name", type=str, default=None, help='resume which trained net for evaluate')
     parser.add_argument("--dataname", type=str, default='test', help="evaluate dataname") 
     parser.add_argument("--datatype", type=str, default="dental", help="data type dental | spine | Walnuts")
+    parser.add_argument("--diffvox_steps", type=int, default=0, choices=range(0, 6),
+                        help="dental val/test voxel-refinement updates; 0 disables")
+    parser.add_argument("--diffvox_root", type=str, default="../DiffVox",
+                        help="path to the local DiffVox checkout")
+    parser.add_argument("--diffvox_lr", type=float, default=1e-4)
+    parser.add_argument("--diffvox_rays_per_step", type=int, default=16384,
+                        help="balanced random rays in each DiffVox update")
+    parser.add_argument("--diffvox_n_points", type=int, default=300,
+                        help="trilinear samples along every optimized ray")
+    parser.add_argument("--diffvox_tv_coeff", type=float, default=0.1)
+    parser.add_argument("--diffvox_init_coeff", type=float, default=0.1)
+    parser.add_argument("--diffvox_seed", type=int, default=2026)
+    parser.add_argument("--diffvox_save_steps", action="store_true",
+                        help="save an attenuation NIfTI after every update")
     parser.add_argument("--encoder_qvariant", type=int, choices=[1, 2, 3, 4, 5], default=1,
                         help="QEncoder variant used by the checkpoint")
     parser.add_argument("--encoder_qblocktype", type=int, choices=[1, 2, 3], default=3,
@@ -47,8 +65,16 @@ def parse_args():
                         help="stage list for qtail Encoder, e.g. 1 2 3")
 
     args = parser.parse_args()
+    if not 0.0 <= args.dropout < 1.0:
+        parser.error('--dropout must be in [0,1)')
+    if args.diffvox_steps and args.datatype != 'dental':
+        parser.error('--diffvox_steps currently supports only --datatype=dental')
+    if args.diffvox_steps and args.dataname not in ('val', 'test'):
+        parser.error('--diffvox_steps is restricted to --dataname=val or test')
 
     conf = ConfigFactory.parse_file(args.conf)
+    conf.put("model.dropout", args.dropout)
+    conf.put("model.dropout_where", args.dropout_where)
     if args.train_scale!=0:
         conf.put("model.SRGAN.generator.scale", args.train_scale)
     conf.put("model.SRGAN.generator.arch", args.decoder_arch)
@@ -84,7 +110,14 @@ def parse_args():
                      'expnorm: ', "yes" if args.expnorm else "no", '\n',
                      'scale: ' , str(conf['model.SRGAN.generator.scale']) , '\n',
                      'inplanes: ' , str(conf['model.SRGAN.generator.inplanes']) , '\n' ,
-                     'fusion strategy: ' , conf['model.fusion'] , '\n',]
+                      'fusion strategy: ' , conf['model.fusion'] , '\n',
+                      'wavelet_transform_module_name: ', args.wavelet_transform_module_name, '\n',
+                      'dropout: ', str(args.dropout), '\n',
+                      'dropout_where: ', args.dropout_where, '\n',
+                      'diffvox steps: ', str(args.diffvox_steps), '\n',
+                      'diffvox lr: ', str(args.diffvox_lr), '\n',
+                      'diffvox rays per step: ', str(args.diffvox_rays_per_step), '\n',
+                      'diffvox n points: ', str(args.diffvox_n_points), '\n',]
 
     exp_state = ''.join(exp_state_list)
     print(exp_state)

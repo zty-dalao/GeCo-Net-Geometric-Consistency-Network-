@@ -27,6 +27,7 @@ class DiffVoxStep:
     tv_loss: float
     init_loss: float
     elapsed_seconds: float
+    callback_seconds: float = 0.0
 
 
 def _load_diffvox_dependencies(diffvox_root: str | Path):
@@ -246,7 +247,9 @@ def refine_volume_with_diffvox(
         )
         records.append(record)
         if step_callback is not None:
+            callback_start = time.perf_counter()
             step_callback(record, updated.permute(2, 1, 0).detach().cpu())
+            record.callback_seconds = time.perf_counter() - callback_start
 
     refined = density().permute(2, 1, 0).contiguous().detach()
     return refined, records

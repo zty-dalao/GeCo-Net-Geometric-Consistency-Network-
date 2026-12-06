@@ -1,4 +1,5 @@
 import os
+import time
 from data.Dataset import CBCTDataset
 from util.evaluate_args import parse_args
 import datetime
@@ -26,7 +27,7 @@ def test_step():
 
     if str(device).startswith('cuda'):
         torch.cuda.synchronize(device)
-    start_time = datetime.datetime.now()
+    reconstruction_start = time.perf_counter()
     # 2d projection encoding
     if G_render.encoder_conf.dim_in == 1:
         encoded_images = src_images
@@ -44,8 +45,8 @@ def test_step():
     volume_predict_clamp = torch.clamp(volume_predict, clamp_min, clamp_max)
     if str(device).startswith('cuda'):
         torch.cuda.synchronize(device)
-    end_time = datetime.datetime.now()
-    elapse_time = (end_time - start_time).total_seconds()
+    base_reconstruction_time = time.perf_counter() - reconstruction_start
+    total_reconstruction_time = base_reconstruction_time
 
     diffvox_records = []
     diffvox_time = 0.0
@@ -70,7 +71,7 @@ def test_step():
                     origin=origin,
                 )
 
-        refine_start = datetime.datetime.now()
+        refine_start = time.perf_counter()
         volume_refined, diffvox_records = refine_volume_with_diffvox(
             initial_volume_zyx=volume_predict_clamp,
             projections=raw_src_images,
@@ -86,11 +87,24 @@ def test_step():
             clamp_max=clamp_max,
             diffvox_root=args.diffvox_root,
             seed=args.diffvox_seed,
-            step_callback=save_diffvox_step,
+            step_callback=save_diffvox_step if args.diffvox_save_steps else None,
         )
         if str(device).startswith('cuda'):
             torch.cuda.synchronize(device)
-        diffvox_time = (datetime.datetime.now() - refine_start).total_seconds()
+        diffvox_io_time = sum(record.callback_seconds for record in diffvox_records)
+        diffvox_time = time.perf_counter() - refine_start - diffvox_io_time
+        total_reconstruction_time = time.perf_counter() - reconstruction_start - diffvox_io_time
+        if not args.diffvox_save_steps:
+            for record in diffvox_records:
+                print('[DiffVox] object:', obj_index,
+                      'step:', record.step,
+                      'projection_before:', round(record.projection_loss, 8),
+                      'projection_after:', round(record.projection_loss_after, 8),
+                      'seconds:', round(record.elapsed_seconds, 3))
+
+    # This boundary deliberately precedes NIfTI writes and quality metrics. All
+    # input tensors were already on the GPU before reconstruction_start.
+    diffvox_steps_time = sum(record.elapsed_seconds for record in diffvox_records)
 
     # record the reconstructed volume
     volume_gt_nii = visual_path + '/' + obj_index + '/volume/volume_gt.nii.gz'
@@ -120,9 +134,13 @@ def test_step():
         )
 
     loss_dict = {'obj_index':obj_index}
-    loss_dict['elapse_time'] = elapse_time
+    # Keep elapse_time for compatibility with existing log parsers.
+    loss_dict['elapse_time'] = round(base_reconstruction_time, 6)
+    loss_dict['base_reconstruction_time_sec'] = round(base_reconstruction_time, 6)
+    loss_dict['total_reconstruction_time_sec'] = round(total_reconstruction_time, 6)
     if diffvox_records:
-        loss_dict['diffvox_time'] = diffvox_time
+        loss_dict['diffvox_time'] = round(diffvox_time, 6)
+        loss_dict['diffvox_steps_time_sec'] = round(diffvox_steps_time, 6)
         loss_dict['diffvox_proj_before'] = round(diffvox_records[-1].projection_loss, 8)
         loss_dict['diffvox_proj_after'] = round(diffvox_records[-1].projection_loss_after, 8)
     # calculate metrics with clamped volume for more accurate evaluation
@@ -197,6 +215,9 @@ if __name__ == '__main__':
     ssim_3d_clamp_list = []
     psnr_3d_diffvox_list = []
     ssim_3d_diffvox_list = []
+    base_reconstruction_time_list = []
+    diffvox_time_list = []
+    total_reconstruction_time_list = []
     with torch.no_grad():
         for data in evaluate_data_loader:
             obj_index = data["obj_index"][0]
@@ -208,9 +229,12 @@ if __name__ == '__main__':
             # batch logs
             psnr_3d_clamp_list.append(test_losses['psnr_3d_clamp'])
             ssim_3d_clamp_list.append(test_losses['ssim_3d_clamp'])          
+            base_reconstruction_time_list.append(test_losses['base_reconstruction_time_sec'])
+            total_reconstruction_time_list.append(test_losses['total_reconstruction_time_sec'])
             if 'psnr_3d_diffvox' in test_losses:
                 psnr_3d_diffvox_list.append(test_losses['psnr_3d_diffvox'])
                 ssim_3d_diffvox_list.append(test_losses['ssim_3d_diffvox'])
+                diffvox_time_list.append(test_losses['diffvox_time'])
             f_test_psnr_batch = open(logs_path + '/metric_batch.txt', mode='a')
             f_test_psnr_batch.write(now.strftime('%Y-%m-%d %H:%M:%S') + test_loss_str + '\n')
             f_test_psnr_batch.close()
@@ -220,11 +244,14 @@ if __name__ == '__main__':
         avg_dict['psnr_3d_clamp_std'] = np.std(psnr_3d_clamp_list)
         avg_dict['ssim_3d_clamp_mean'] = np.mean(ssim_3d_clamp_list)
         avg_dict['ssim_3d_clamp_std'] = np.std(ssim_3d_clamp_list)
+        avg_dict['base_reconstruction_time_sec_mean'] = np.mean(base_reconstruction_time_list)
+        avg_dict['total_reconstruction_time_sec_mean'] = np.mean(total_reconstruction_time_list)
         if psnr_3d_diffvox_list:
             avg_dict['psnr_3d_diffvox_mean'] = np.mean(psnr_3d_diffvox_list)
             avg_dict['psnr_3d_diffvox_std'] = np.std(psnr_3d_diffvox_list)
             avg_dict['ssim_3d_diffvox_mean'] = np.mean(ssim_3d_diffvox_list)
             avg_dict['ssim_3d_diffvox_std'] = np.std(ssim_3d_diffvox_list)
+            avg_dict['diffvox_time_sec_mean'] = np.mean(diffvox_time_list)
         avg_dict_str = fmt_loss_str(avg_dict)
 
         now = datetime.datetime.now()

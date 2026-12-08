@@ -29,7 +29,9 @@ def test_step():
         torch.cuda.synchronize(device)
     reconstruction_start = time.perf_counter()
     # 2d projection encoding
-    if G_render.encoder_conf.dim_in == 1:
+    if hasattr(G_render.encoder, 'preprocess_projections'):
+        encoded_images = G_render.encoder.preprocess_projections(src_images)
+    elif G_render.encoder_conf.dim_in == 1:
         encoded_images = src_images
     elif args.wavelet_transform_module_name == 'QWT':
         encoded_images = quave_to_real(src_images)
@@ -184,6 +186,8 @@ if __name__ == '__main__':
     else:
         model_path = os.path.join(checkpoints_path, 'ckpt_latest')
     data = torch.load(model_path, map_location=device, weights_only=False)
+    if data.get('native_encoder_config', {}) != G_render.native_encoder_config:
+        raise ValueError('Use the same native Encoder configuration (-c) as the trained checkpoint')
     G_render.load_state_dict(data['G_render'], strict=True)
 
     # dataset & dataloader

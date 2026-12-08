@@ -140,6 +140,14 @@ class trainer():
         # encoder / aggregator / decoder 使用 AMP；几何坐标和部分 volume rendering 保持 FP32。
         return torch.autocast(device_type='cuda', dtype=torch.float16, enabled=self.amp_enabled)
 
+    def preprocess_projections(self, images):
+        # Native encoder records original detector H/W BEFORE producing subbands.
+        if hasattr(self.G_render.encoder, 'preprocess_projections'):
+            return self.G_render.encoder.preprocess_projections(images)
+        if self.args.wavelet_transform_module_name == 'QWT':
+            return self.quave_to_real(images)
+        return real_value_wavelet_transformer(images)
+
     def l2_penalty(self):
         """显式 L2 正则项 0.5 * sum(w^2)，具体实现见 models/loss.py。
 
@@ -159,6 +167,7 @@ class trainer():
             'G_lr_scheduler': self.G_lr_scheduler.state_dict(),
             'scaler': self.scaler.state_dict(),
             'vq_fusion_config': getattr(self.G_render, 'vq_config', {}),
+            'native_encoder_config': getattr(self.G_render, 'native_encoder_config', {}),
         }
         torch.save(data, self.latest_model_path)
         if (epoch % self.save_interval == 0) or epoch == self.num_epochs - 1:
@@ -175,6 +184,9 @@ class trainer():
         if data is None:
             raise FileNotFoundError('Resume checkpoint not found; use --init_checkpoint PATH for old-model weight transfer')
         if data is not None:
+            if data.get('native_encoder_config', {}) != getattr(self.G_render, 'native_encoder_config', {}):
+                raise ValueError('Native encoder configuration differs; resume with the same -c config, '
+                                 'or use --init_checkpoint to start a new fine-tuning experiment')
             current_vq = getattr(self.G_render, 'vq_config', {})
             saved_vq = data.get('vq_fusion_config', {})
             for key in ('enabled', 'after_block', 'residual_scale', 'gt_align', 'align_weight'):
@@ -222,10 +234,7 @@ class trainer():
         
         然后将self.G_render.encoder(src_images, src_poses)中的src_images换成小波变换后的图像images_after_wavelet_transformer
         '''
-        if self.args.wavelet_transform_module_name == "QWT":
-            images_after_wavelet_transformer = self.quave_to_real(src_images)
-        else:
-            images_after_wavelet_transformer = real_value_wavelet_transformer(src_images)
+        images_after_wavelet_transformer = self.preprocess_projections(src_images)
 
         # 2d projection encoding
         '''这里要修改，小波+添加amp混合精度'''
@@ -350,10 +359,7 @@ class trainer():
 
         # 2d projection encoding
         '''这里也需要进行小波变换'''
-        if self.args.wavelet_transform_module_name == "QWT":
-            images_after_wavelet_transformer = self.quave_to_real(src_images)
-        else:
-            images_after_wavelet_transformer = real_value_wavelet_transformer(src_images)
+        images_after_wavelet_transformer = self.preprocess_projections(src_images)
 
         # self.G_render.encoder(src_images, src_poses)
         with self.amp_context():
@@ -454,10 +460,7 @@ class trainer():
 
         # 2d projection encoding
         '''这里也需要进行小波变换'''
-        if self.args.wavelet_transform_module_name == "QWT":
-            images_after_wavelet_transformer = self.quave_to_real(src_images)
-        else:
-            images_after_wavelet_transformer = real_value_wavelet_transformer(src_images)
+        images_after_wavelet_transformer = self.preprocess_projections(src_images)
 
         # self.G_render.encoder(src_images, src_poses)
         with self.amp_context():

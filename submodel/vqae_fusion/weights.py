@@ -75,7 +75,9 @@ def load_matching_main_weights(model, path):
     current = model.state_dict()
     matched, skipped = {}, []
     for key, value in incoming.items():
-        if key.startswith('vq_fusion.'):
+        if key.startswith('vq_fusion.') or '.native_dwt.' in key:
+            # Fixed native filters belong to the selected new preset, not the
+            # source experiment (which may have used a different wavelet).
             skipped.append(key)
         elif key in current and current[key].shape == value.shape:
             matched[key] = value

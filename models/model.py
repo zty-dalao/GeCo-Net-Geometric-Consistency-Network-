@@ -109,7 +109,11 @@ class model(nn.Module):
         # ``encoder.arch=qtail`` selects the tail-only full-QBlock Encoder.
         # Otherwise retain the existing q_variant/original selection.
         encoder_arch = self.encoder_conf.get('arch', 'standard')
-        if encoder_arch == 'qtail':
+        if encoder_arch == 'native_wavelet':
+            from submodel.native_wavelet_encoder import NativeWaveletEncoder
+            self.encoder = NativeWaveletEncoder(
+                self.encoder_conf, model_conf['native_wavelet']).to(device)
+        elif encoder_arch == 'qtail':
             self.encoder = QTailResEncoder(
                 self.encoder_conf,
                 tail_layers=self.encoder_conf.get('qtail_layers', []),
@@ -128,6 +132,7 @@ class model(nn.Module):
                     q_blocktype=self.encoder_conf.get('q_blocktype', 3),
                 ).to(device)
         decoder_arch = self.decoder_conf.get('arch', 'standard')
+        self.native_encoder_config = getattr(self.encoder, 'native_config', {})
         self.decoder = (SPADEGenerator3d(self.decoder_conf)
                         if decoder_arch == 'spade' else generator(self.decoder_conf)).to(device)
 

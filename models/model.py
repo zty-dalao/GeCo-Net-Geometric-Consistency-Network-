@@ -109,7 +109,14 @@ class model(nn.Module):
         # ``encoder.arch=qtail`` selects the tail-only full-QBlock Encoder.
         # Otherwise retain the existing q_variant/original selection.
         encoder_arch = self.encoder_conf.get('arch', 'standard')
-        if encoder_arch == 'native_wavelet':
+        if encoder_arch in ('efficientvit_b0_resize', 'efficientvit_b0_native'):
+            # B0: C0 is adapted 8->16 before sampling; five scales total 256 channels.
+            from submodel.efficientvit_encoder import EfficientViTB0Encoder
+            if self.decoder_conf.inplanes != 256 or model_conf['aggregator'].latent_size != 256:
+                raise ValueError('EfficientViT-B0 requires a 256-channel aggregator and decoder')
+            self.encoder = EfficientViTB0Encoder(
+                self.encoder_conf, model_conf.get('efficientvit', {})).to(device)
+        elif encoder_arch == 'native_wavelet':
             from submodel.native_wavelet_encoder import NativeWaveletEncoder
             self.encoder = NativeWaveletEncoder(
                 self.encoder_conf, model_conf['native_wavelet']).to(device)

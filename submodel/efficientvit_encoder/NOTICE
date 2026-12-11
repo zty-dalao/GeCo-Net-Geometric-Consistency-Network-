@@ -1,0 +1,13 @@
+EfficientViT-B0 source excerpts from mit-han-lab/efficientvit
+https://github.com/mit-han-lab/efficientvit
+Commit: de7d7733cc0329f391b33f1f459271562ec27bd5
+Licensed under Apache License 2.0; see LICENSE.
+
+Original files: efficientvit/models/nn/{act,ops}.py,
+efficientvit/models/utils/{list,network}.py,
+efficientvit/models/efficientvit/backbone.py.
+
+Local changes: combine required definitions, remove unused imports and models,
+restrict the normalization builder to BatchNorm2d and None. The B0 computation
+and weight key layout are retained. The projection/DWT adapter, config, tests,
+smoke runner and README are local integration code.

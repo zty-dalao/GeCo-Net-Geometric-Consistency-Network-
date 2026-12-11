@@ -187,7 +187,7 @@ if __name__ == '__main__':
         model_path = os.path.join(checkpoints_path, 'ckpt_latest')
     data = torch.load(model_path, map_location=device, weights_only=False)
     if data.get('native_encoder_config', {}) != G_render.native_encoder_config:
-        raise ValueError('Use the same native Encoder configuration (-c) as the trained checkpoint')
+        raise ValueError('Use the same Encoder preprocessing configuration (-c) as the trained checkpoint')
     G_render.load_state_dict(data['G_render'], strict=True)
 
     # dataset & dataloader

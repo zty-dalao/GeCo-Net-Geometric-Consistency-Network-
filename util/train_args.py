@@ -4,6 +4,7 @@ from pyhocon import ConfigFactory
 import datetime
 from submodel.vqae_fusion.args import add_vq_arguments, configure_vq
 from submodel.native_wavelet_encoder.config import configure_native_encoder
+from submodel.efficientvit_encoder.config import configure_efficientvit_encoder
 def parse_args():
 
     parser = argparse.ArgumentParser()
@@ -155,8 +156,9 @@ def parse_args():
         help="disable the common component-wise normalization of [LL,LH,HL,HH]",
     )
     parser.add_argument(
-        "--encoder_arch", choices=["standard", "qtail", "native_wavelet"], default=None,
-        help="standard: q_variant Encoder; qtail: stage-tail QBlocks; native_wavelet: native DWT preset",
+        "--encoder_arch", choices=["standard", "qtail", "native_wavelet",
+                                   "efficientvit_b0_resize", "efficientvit_b0_native"], default=None,
+        help="Encoder architecture; B0 resize restores projection H/W, B0 native retains DWT size",
     )
     parser.add_argument(
         "--encoder_qtail_layers", nargs="+", type=str, default=None,
@@ -220,6 +222,7 @@ def parse_args():
     conf.put("model.encoder.q_blocktype", args.encoder_qblocktype)
     conf.put("model.encoder.wavelet_input_norm", not args.no_wavelet_input_norm)
     configure_native_encoder(args, conf, parser)
+    configure_efficientvit_encoder(args, conf, parser)
     if args.encoder_qtail_layers is not None:
         conf.put("model.encoder.qtail_layers", args.encoder_qtail_layers)
     
@@ -266,6 +269,7 @@ def parse_args():
     exp_state = ''.join(exp_state_list) # 拼接并打印到终端（''.join(exp_state_list)）
     exp_state += ('vq_fusion: ' + str(dict(conf['model.vq_fusion'])) + '\n'
                   'native_wavelet: ' + str(dict(conf.get('model.native_wavelet', {}))) + '\n'
+                  'efficientvit: ' + str(dict(conf.get('model.efficientvit', {}))) + '\n'
                   'init_checkpoint: ' + str(args.init_checkpoint) + '\n'
                   'train_ssim_interval: ' + str(conf['train.print.train_ssim_interval']) + '\n'
                   'init_lr: ' + str(conf['lr_sche.init_lr']) + '\n')

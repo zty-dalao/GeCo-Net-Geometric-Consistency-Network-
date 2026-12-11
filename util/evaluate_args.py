@@ -4,6 +4,7 @@ from pyhocon import ConfigFactory
 import datetime
 from submodel.vqae_fusion.args import add_vq_arguments, configure_vq
 from submodel.native_wavelet_encoder.config import configure_native_encoder
+from submodel.efficientvit_encoder.config import configure_efficientvit_encoder
 def parse_args():
 
     parser = argparse.ArgumentParser()
@@ -60,8 +61,9 @@ def parse_args():
                         help="QConv replacement inside selected BasicBlocks")
     parser.add_argument("--no-wavelet-input-norm", action="store_true",
                         help="disable the common wavelet input normalization")
-    parser.add_argument("--encoder_arch", choices=["standard", "qtail", "native_wavelet"], default=None,
-                        help="standard, qtail, or native_wavelet Encoder (default from config)")
+    parser.add_argument("--encoder_arch", choices=["standard", "qtail", "native_wavelet",
+                                                 "efficientvit_b0_resize", "efficientvit_b0_native"], default=None,
+                        help="Encoder architecture; default from config; must match the checkpoint")
     parser.add_argument("--encoder_qtail_layers", nargs="+", type=str, default=None,
                         help="stage list for qtail Encoder, e.g. 1 2 3")
 
@@ -93,6 +95,7 @@ def parse_args():
     conf.put("model.encoder.q_blocktype", args.encoder_qblocktype)
     conf.put("model.encoder.wavelet_input_norm", not args.no_wavelet_input_norm)
     configure_native_encoder(args, conf, parser)
+    configure_efficientvit_encoder(args, conf, parser)
     if args.encoder_qtail_layers is not None:
         conf.put("model.encoder.qtail_layers", args.encoder_qtail_layers)
     
@@ -102,6 +105,8 @@ def parse_args():
                      'resume name: ', str(args.resume_name), '\n',
                      'dataname: ', args.dataname, '\n', 
                      'config file: ' , args.conf , '\n' ,
+                     'encoder_arch: ', str(conf['model.encoder.arch']), '\n',
+                     'efficientvit: ', str(dict(conf.get('model.efficientvit', {}))), '\n',
                      'Dataset: ' , args.datadir , '\n' ,
                      'datatype: ', args.datatype, '\n' ,
                      'start scanning angle: ', str(args.start), '\n',

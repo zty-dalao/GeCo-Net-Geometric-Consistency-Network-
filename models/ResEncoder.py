@@ -319,6 +319,22 @@ class ResEncoder(nn.Module):
     return_geometry=False 时保持原始接口；设置为 True 时额外返回几何编码。
     '''
     def queryfeature(self, xyz, return_geometry=False, include_depth=False):
+        # Native-size preprocessing supplies an explicit pixel lattice. The
+        # legacy restored-resolution path keeps its original sampling below.
+        geometry = getattr(self, 'projection_geometry', None)
+        if geometry is not None:
+            from submodel.wavelet_preprocess.geometry import query_projection_features
+            stride = self.model.conv1.stride[0]
+            strides = [stride]
+            if self.use_first_pool:
+                pool_stride = self.model.maxpool.stride
+                stride *= pool_stride if isinstance(pool_stride,int) else pool_stride[0]
+            for index in range(1,self.num_layers+1):
+                block_stride = getattr(self.model,f'layer{index}')[0].stride
+                stride *= block_stride if isinstance(block_stride,int) else block_stride[0]
+                strides.append(stride)
+            return query_projection_features(self.latent_list,self.poses,xyz,geometry,strides,
+                                              return_geometry,include_depth)
         # key component of our method: feature back projection
         # xyz in world coords [N, 3]。N个3D 世界坐标点。
         N = xyz.shape[0]

@@ -8,6 +8,7 @@ submodel/*/checkpoints/
 submodel/*/logs/
 submodel/*/metrics/
 submodel/*/runs/
+output/
 
 # Python
 __pycache__/

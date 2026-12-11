@@ -27,7 +27,9 @@ class trainer():
         self.args = args
         self.conf = conf
         self.device = device
-        self.quave_to_real = QUAVEToRealChannels(device=device)
+        self.quave_to_real = None
+        if args.wavelet_transform_module_name == 'QWT' and not hasattr(G_render, 'preprocess_projections'):
+            self.quave_to_real = QUAVEToRealChannels(device=device)
 
         '''这里添加了AMP（自动混合精度）的初始化'''
         self.amp_enabled = str(device).startswith('cuda') and not args.no_amp
@@ -141,9 +143,13 @@ class trainer():
         return torch.autocast(device_type='cuda', dtype=torch.float16, enabled=self.amp_enabled)
 
     def preprocess_projections(self, images):
+        if hasattr(self.G_render, 'preprocess_projections'):
+            return self.G_render.preprocess_projections(images)
         # Native/B0 encoders record original detector H/W BEFORE producing subbands.
         if hasattr(self.G_render.encoder, 'preprocess_projections'):
             return self.G_render.encoder.preprocess_projections(images)
+        if self.args.wavelet_transform_module_name == 'none':
+            return images
         if self.args.wavelet_transform_module_name == 'QWT':
             return self.quave_to_real(images)
         return real_value_wavelet_transformer(images)

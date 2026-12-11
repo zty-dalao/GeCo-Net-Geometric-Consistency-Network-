@@ -44,12 +44,14 @@ class QUAVEToRealChannels(nn.Module):
         resize_mode: Interpolation used to restore the original ``H x W``.
     """
 
-    def __init__(self, quave: Any = None, resize_mode: str = "bilinear", device: Any = None) -> None:
+    def __init__(self, quave: Any = None, resize_mode: str = "bilinear", device: Any = None,
+                 restore_resolution: bool = True) -> None:
         super().__init__()
         if resize_mode not in {"bilinear", "bicubic", "nearest"}:
             raise ValueError(f"Unsupported resize_mode: {resize_mode!r}")
         self.quave = quave
         self.resize_mode = resize_mode
+        self.restore_resolution = restore_resolution
         self.to_real = QuaternionToRealChannels()
         self.qwt = None
         if self.quave is None:
@@ -80,15 +82,15 @@ class QUAVEToRealChannels(nn.Module):
             image = image.float()
 
         if self.quave is None:
-            if self.qwt is None or self.qwt.device != image.device.type:
+            if self.qwt is None or self.qwt.gl.device != image.device:
                 # Rebuild only if the input is moved to a different device.
-                self.qwt = QWTForward(image.device.type)
+                self.qwt = QWTForward(str(image.device))
             quaternion = self._select_quaternion(self.qwt(image))
         else:
             quaternion = self._select_quaternion(self.quave(image))
 
         real_channels = self.to_real(quaternion)
-        if real_channels.shape[-2:] != image.shape[-2:]:
+        if self.restore_resolution and real_channels.shape[-2:] != image.shape[-2:]:
             real_channels = F.interpolate(
                 real_channels,
                 size=image.shape[-2:],

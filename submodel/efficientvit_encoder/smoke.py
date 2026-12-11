@@ -22,7 +22,7 @@ from torch.utils.data import default_collate
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--variant', choices=['resize', 'native', 'both'], default='both')
+    parser.add_argument('--variant', choices=['raw','resize','native','both','all','qwt_resize','qwt_native'], default='all')
     parser.add_argument('--nviews', type=int, default=5)
     parser.add_argument('--volume_size', type=int, default=128)
     parser.add_argument('--inference_size', type=int, default=256)
@@ -34,9 +34,9 @@ def main():
         parser.error('nviews >= 2 and steps >= 1 are required')
     if any(n < 16 or n % 4 for n in [opts.volume_size, opts.inference_size]):
         parser.error('volume_size/inference_size must be >=16 and divisible by 4')
-    if opts.variant == 'both':
+    if opts.variant in ('both','all'):
         # Separate CUDA processes, so memory/optimizer caches do not carry over.
-        for variant in ['resize', 'native']:
+        for variant in (['raw','resize','native'] if opts.variant=='all' else ['resize','native']):
             subprocess.run([sys.executable, '-m', 'submodel.efficientvit_encoder.smoke',
                 '--variant', variant, '--nviews', str(opts.nviews), '--volume_size', str(opts.volume_size),
                 '--inference_size', str(opts.inference_size), '--steps', str(opts.steps),
@@ -55,12 +55,17 @@ def main():
     os.environ.setdefault('POINT_CHUNK_SIZE', '20000')
     root = Path('tmp/efficientvit_encoder_smoke')
     name = f'b0_{opts.variant}_{time.time_ns()}'
-    preset = f'conf/train_efficientvit_b0_{opts.variant}.conf'
+    preset = 'conf/train_efficientvit_b0.conf'
+    wavelet = 'none' if opts.variant=='raw' else ('QWT' if opts.variant.startswith('qwt') else 'sample')
+    restore = opts.variant in ('resize','qwt_resize')
+    projection_args = ['--encoder_arch','efficientvit_b0','--wavelet_transform_module_name',wavelet,
+                       '--wavelet_restore_resolution' if restore else '--no-wavelet_restore_resolution']
     argv = ['train.py', '-c', preset, '-n', name, '-D', opts.datadir,
             '--datatype', 'dental', '--nviews', str(opts.nviews), '--device', opts.device,
             '--is_train', '--epochs', '1', '--dropout', '.1', '--dropout_where', 'all',
             '--logs_path', str(root/'logs'), '--checkpoints_path', str(root/'checkpoints'),
             '--visual_path', str(root/'visuals')]
+    argv.extend(projection_args)
     with patch.object(sys, 'argv', argv):
         args, conf = parse_args()
     # Real projection loss, with a smaller ray batch only for a quick smoke.
@@ -81,7 +86,7 @@ def main():
     adapter = net.encoder.adapt_stem.weight
     stem = net.encoder.backbone.input_stem.op_list[0].conv.weight
     before = [p.detach().clone() for p in [adapter, stem]]
-    fixed_filters = {k:v.clone() for k,v in net.encoder.native_dwt.state_dict().items()}
+    fixed_filters = {k:v.clone() for k,v in net.projection_preprocessor.state_dict().items()}
     if cuda:
         torch.cuda.reset_peak_memory_stats()
         torch.cuda.synchronize()
@@ -94,7 +99,7 @@ def main():
     for previous, param in zip(before, [adapter, stem]):
         assert not torch.equal(previous, param.detach()), 'Optimizer did not update B0/adapter'
         assert param.grad is not None and torch.isfinite(param.grad).all(), 'Invalid B0/adapter gradient'
-    for key, value in net.encoder.native_dwt.state_dict().items():
+    for key, value in net.projection_preprocessor.state_dict().items():
         torch.testing.assert_close(value, fixed_filters[key], atol=0, rtol=0)
     train_peak = torch.cuda.max_memory_allocated()/1024**3 if cuda else None
     shapes = [list(t.shape) for t in net.encoder.latent_list]
@@ -113,9 +118,11 @@ def main():
     eval_argv = ['evaluate.py', '-c', preset, '-n', name, '-D', opts.datadir,
                  '--datatype', 'dental', '--nviews', str(opts.nviews), '--device', opts.device,
                  '--dropout', '.1', '--dropout_where', 'all', '--logs_path', str(root/'eval_logs')]
+    eval_argv.extend(projection_args)
     with patch.object(sys, 'argv', eval_argv):
         eval_args, eval_conf = parse_eval_args()
     assert eval_conf['model.encoder.arch'] == conf['model.encoder.arch']
+    assert eval_conf['model.encoder.dim_in'] == conf['model.encoder.dim_in']
     import evaluate as ev
     ev.args, ev.data, ev.device, ev.G_render = eval_args, data, opts.device, net
     ev.amp_enabled, ev.divide = job.amp_enabled, job.divide
@@ -146,7 +153,8 @@ def main():
         full_inference_sec = time.perf_counter()-t
         assert tuple(volume.shape) == (opts.inference_size,)*3
         assert torch.isfinite(volume).all()
-    result = dict(status='PASS', variant=opts.variant, nviews=opts.nviews, steps=opts.steps,
+    result = dict(status='PASS', variant=opts.variant, wavelet=wavelet, restore_resolution=restore,
+        input_channels=net.encoder.dim_in, nviews=opts.nviews, steps=opts.steps,
         training_volume_size=n, inference_volume_shape=list(volume.shape), projection_shape=list(sample['images'].shape),
         encoder_input_hw=list(net.encoder.encoder_hw), feature_shapes=shapes,
         metadata=net.native_encoder_config, amp=job.amp_enabled, train_peak_allocated_GiB=train_peak,

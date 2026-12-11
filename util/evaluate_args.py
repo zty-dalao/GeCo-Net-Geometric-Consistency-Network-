@@ -5,12 +5,14 @@ import datetime
 from submodel.vqae_fusion.args import add_vq_arguments, configure_vq
 from submodel.native_wavelet_encoder.config import configure_native_encoder
 from submodel.efficientvit_encoder.config import configure_efficientvit_encoder
+from submodel.wavelet_preprocess.args import add_projection_arguments, configure_projection
 def parse_args():
 
     parser = argparse.ArgumentParser()
     add_vq_arguments(parser)
+    add_projection_arguments(parser)
     parser.add_argument('--checkpoint', default=None, help='explicit main-model checkpoint; otherwise use resume_name/latest')
-    parser.add_argument('--wavelet_transform_module_name', default='sample', choices=['sample', 'QWT'],
+    parser.add_argument('--wavelet_transform_module_name', default=None, choices=['none','sample', 'QWT'],
                         help='projection preprocessing used during training')
     parser.add_argument('--dropout', type=float, default=0.0,
                         help='dropout probability used to construct the trained model; eval() disables sampling')
@@ -62,7 +64,7 @@ def parse_args():
     parser.add_argument("--no-wavelet-input-norm", action="store_true",
                         help="disable the common wavelet input normalization")
     parser.add_argument("--encoder_arch", choices=["standard", "qtail", "native_wavelet",
-                                                 "efficientvit_b0_resize", "efficientvit_b0_native"], default=None,
+                                                 "efficientvit_b0", "efficientvit_b0_resize", "efficientvit_b0_native"], default=None,
                         help="Encoder architecture; default from config; must match the checkpoint")
     parser.add_argument("--encoder_qtail_layers", nargs="+", type=str, default=None,
                         help="stage list for qtail Encoder, e.g. 1 2 3")
@@ -76,6 +78,7 @@ def parse_args():
         parser.error('--diffvox_steps is restricted to --dataname=val or test')
 
     conf = ConfigFactory.parse_file(args.conf)
+    configure_projection(args, conf, parser)
     conf.put("model.dropout", args.dropout)
     conf.put("model.dropout_where", args.dropout_where)
     if args.train_scale!=0:
@@ -106,7 +109,7 @@ def parse_args():
                      'dataname: ', args.dataname, '\n', 
                      'config file: ' , args.conf , '\n' ,
                      'encoder_arch: ', str(conf['model.encoder.arch']), '\n',
-                     'efficientvit: ', str(dict(conf.get('model.efficientvit', {}))), '\n',
+                     'projection: ', str(dict(conf.get('model.projection', {}))), '\n',
                      'Dataset: ' , args.datadir , '\n' ,
                      'datatype: ', args.datatype, '\n' ,
                      'start scanning angle: ', str(args.start), '\n',

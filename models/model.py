@@ -109,13 +109,31 @@ class model(nn.Module):
         # ``encoder.arch=qtail`` selects the tail-only full-QBlock Encoder.
         # Otherwise retain the existing q_variant/original selection.
         encoder_arch = self.encoder_conf.get('arch', 'standard')
-        if encoder_arch in ('efficientvit_b0_resize', 'efficientvit_b0_native'):
+        from submodel.wavelet_preprocess.args import LEGACY_B0
+        self.projection_name = model_conf.get('wavelet_transform_module_name', 'sample')
+        projection_conf = dict(model_conf.get('projection', {}))
+        restore = projection_conf.pop('restore_resolution', True)
+        if encoder_arch in LEGACY_B0:
+            restore = LEGACY_B0[encoder_arch]
+            encoder_arch = 'efficientvit_b0'
+            _set_conf(self.encoder_conf, 'arch', encoder_arch)
+        # A standalone projection stage owns DWT/QWT and resizing; B0 only
+        # receives prepared images. Keep old standard/sample behavior loadable.
+        self.projection_preprocessor = None
+        custom_dwt = self.projection_name == 'sample' and any(
+            projection_conf.get(k,v) != v for k,v in dict(wavelet='db4',level=1,mode='symmetric').items())
+        if encoder_arch != 'native_wavelet' and (encoder_arch == 'efficientvit_b0'
+                                                or not restore or self.projection_name == 'none' or custom_dwt):
+            from submodel.wavelet_preprocess.projection import ProjectionPreprocessor
+            self.projection_preprocessor = ProjectionPreprocessor(
+                name=self.projection_name, restore_resolution=restore, **projection_conf).to(device)
+            _set_conf(self.encoder_conf, 'dim_in', self.projection_preprocessor.channels)
+        if encoder_arch == 'efficientvit_b0':
             # B0: C0 is adapted 8->16 before sampling; five scales total 256 channels.
             from submodel.efficientvit_encoder import EfficientViTB0Encoder
             if self.decoder_conf.inplanes != 256 or model_conf['aggregator'].latent_size != 256:
                 raise ValueError('EfficientViT-B0 requires a 256-channel aggregator and decoder')
-            self.encoder = EfficientViTB0Encoder(
-                self.encoder_conf, model_conf.get('efficientvit', {})).to(device)
+            self.encoder = EfficientViTB0Encoder(self.encoder_conf).to(device)
         elif encoder_arch == 'native_wavelet':
             from submodel.native_wavelet_encoder import NativeWaveletEncoder
             self.encoder = NativeWaveletEncoder(
@@ -140,6 +158,10 @@ class model(nn.Module):
                 ).to(device)
         decoder_arch = self.decoder_conf.get('arch', 'standard')
         self.native_encoder_config = getattr(self.encoder, 'native_config', {})
+        if self.projection_preprocessor is not None:
+            self.native_encoder_config = dict(encoder=self.native_encoder_config or
+                dict(arch=encoder_arch,dim_in=self.encoder_conf.dim_in),
+                projection=self.projection_preprocessor.config, version=2)
         self.decoder = (SPADEGenerator3d(self.decoder_conf)
                         if decoder_arch == 'spade' else generator(self.decoder_conf)).to(device)
 
@@ -250,6 +272,26 @@ class model(nn.Module):
             self.last_layer_act = nn.ReLU(inplace=True)
         elif self.last_layer.act == 'GELU':
             self.last_layer_act = nn.GELU()
+
+    def preprocess_projections(self, images):
+        if self.projection_preprocessor is not None:
+            prepared, geometry = self.projection_preprocessor(images)
+            if hasattr(self.encoder, 'set_projection_geometry'):
+                self.encoder.set_projection_geometry(geometry)
+            else:
+                self.encoder.projection_geometry = geometry
+            return prepared
+        if hasattr(self.encoder, 'preprocess_projections'):
+            return self.encoder.preprocess_projections(images)
+        if self.projection_name == 'none':
+            return images
+        if self.projection_name == 'QWT':
+            if not hasattr(self, '_legacy_qwt'):
+                from submodel.QWT.quave_to_real import QUAVEToRealChannels
+                self._legacy_qwt = QUAVEToRealChannels(device=images.device)
+            return self._legacy_qwt(images)
+        from submodel.wavelet_preprocess.wavelet_process import real_value_wavelet_transformer
+        return real_value_wavelet_transformer(images)
 
     def forward(self, xyz_world):
         x,y,z = xyz_world.shape[:3]                                 # 下采样后的尺寸 [x,y,z]=[X/4,Y/4,Z/4]

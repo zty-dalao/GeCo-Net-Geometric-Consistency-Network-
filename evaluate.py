@@ -29,7 +29,9 @@ def test_step():
         torch.cuda.synchronize(device)
     reconstruction_start = time.perf_counter()
     # 2d projection encoding
-    if hasattr(G_render.encoder, 'preprocess_projections'):
+    if hasattr(G_render, 'preprocess_projections'):
+        encoded_images = G_render.preprocess_projections(src_images)
+    elif hasattr(G_render.encoder, 'preprocess_projections'):
         encoded_images = G_render.encoder.preprocess_projections(src_images)
     elif G_render.encoder_conf.dim_in == 1:
         encoded_images = src_images
@@ -161,9 +163,6 @@ if __name__ == '__main__':
     device = args.device
     amp_enabled = str(device).startswith('cuda') and not args.no_amp
     quave_to_real = None
-    if args.wavelet_transform_module_name == 'QWT':
-        from submodel.QWT.quave_to_real import QUAVEToRealChannels
-        quave_to_real = QUAVEToRealChannels(device=device)
 
     # logs
     # you can change uniform/random angle sampling, angle samping range, input views, scale (reconstruction resolution)
@@ -179,6 +178,9 @@ if __name__ == '__main__':
 
     # model
     G_render = model(model_conf=conf['model'], device=device)
+    if args.wavelet_transform_module_name == 'QWT' and not hasattr(G_render, 'preprocess_projections'):
+        from submodel.QWT.quave_to_real import QUAVEToRealChannels
+        quave_to_real = QUAVEToRealChannels(device=device)
     if args.checkpoint:
         model_path = args.checkpoint
     elif args.resume_name is not None:

@@ -5,10 +5,12 @@ import datetime
 from submodel.vqae_fusion.args import add_vq_arguments, configure_vq
 from submodel.native_wavelet_encoder.config import configure_native_encoder
 from submodel.efficientvit_encoder.config import configure_efficientvit_encoder
+from submodel.wavelet_preprocess.args import add_projection_arguments, configure_projection
 def parse_args():
 
     parser = argparse.ArgumentParser()
     add_vq_arguments(parser)
+    add_projection_arguments(parser)
     parser.add_argument('--init_checkpoint', default=None,
                         help='warm start matching main layers; reset optimizer/scheduler/epoch; do not combine with --resume')
     parser.add_argument('--init_lr', type=float, default=None, help='override initial learning rate (e.g. 1e-5 for fine tuning)')
@@ -139,7 +141,8 @@ def parse_args():
 
 
     # 小波变换模块 
-    parser.add_argument("--wavelet_transform_module_name", type=str, default="sample", help='该参数用于指明在图像的输入阶段采用哪种小波变换模块，如果时sample，则用wavelet_transformer模块，如果是QWT，则用quave_to_real_channels模块。') 
+    parser.add_argument("--wavelet_transform_module_name", choices=['none','sample','QWT'], default=None,
+                        help='none: grayscale; sample: real DWT; QWT: quaternion wavelet; default from config')
 
     parser.add_argument(
         "--encoder_qvariant", type=int, choices=[1, 2, 3, 4, 5], default=1,
@@ -157,8 +160,8 @@ def parse_args():
     )
     parser.add_argument(
         "--encoder_arch", choices=["standard", "qtail", "native_wavelet",
-                                   "efficientvit_b0_resize", "efficientvit_b0_native"], default=None,
-        help="Encoder architecture; B0 resize restores projection H/W, B0 native retains DWT size",
+                                   "efficientvit_b0", "efficientvit_b0_resize", "efficientvit_b0_native"], default=None,
+        help="Encoder architecture; use efficientvit_b0 with independent wavelet/resize options",
     )
     parser.add_argument(
         "--encoder_qtail_layers", nargs="+", type=str, default=None,
@@ -178,6 +181,7 @@ def parse_args():
         parser.error('--train_ssim_interval must be >=1')
 
     conf = ConfigFactory.parse_file(args.conf)
+    configure_projection(args, conf, parser)
     if args.train_scale!=0:
         conf.put("model.SRGAN.generator.scale", args.train_scale)   # 如果命令行指定了 --train_scale（且不为0），则覆盖配置文件里生成器（Generator）的上采样倍数
     conf.put("model.SRGAN.generator.arch", args.decoder_arch)
@@ -269,7 +273,7 @@ def parse_args():
     exp_state = ''.join(exp_state_list) # 拼接并打印到终端（''.join(exp_state_list)）
     exp_state += ('vq_fusion: ' + str(dict(conf['model.vq_fusion'])) + '\n'
                   'native_wavelet: ' + str(dict(conf.get('model.native_wavelet', {}))) + '\n'
-                  'efficientvit: ' + str(dict(conf.get('model.efficientvit', {}))) + '\n'
+                  'projection: ' + str(dict(conf.get('model.projection', {}))) + '\n'
                   'init_checkpoint: ' + str(args.init_checkpoint) + '\n'
                   'train_ssim_interval: ' + str(conf['train.print.train_ssim_interval']) + '\n'
                   'init_lr: ' + str(conf['lr_sche.init_lr']) + '\n')

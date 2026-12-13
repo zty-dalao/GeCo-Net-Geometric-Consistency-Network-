@@ -41,7 +41,7 @@ def parse_args():
             'local', 'meanmlp', 'varmlp',
             'ada', 'max', 'mean',
             'qglobal', 'parallel', 'qweight',
-            'ray_shared', 'ray_fdk', 'ray_depth'
+            'ray_shared', 'ray_fdk', 'ray_depth', 'ring_gnn'
         ],
         help="multi-view feature fusing strategy",
     )
@@ -51,6 +51,10 @@ def parse_args():
         default=4,
         help="number of geometry channels for QuaternionGlobalSetMixer",
     )
+    parser.add_argument('--ring_hidden_channels', type=int, default=64,
+                        help='hidden width of the ring GNN fusion')
+    parser.add_argument('--ring_layers', type=int, default=2,
+                        help='number of geometry-conditioned ring message-passing layers')
     parser.add_argument(
         "--qglobal_mix_channels",
         action="store_true",
@@ -209,6 +213,10 @@ def parse_args():
     conf.put("model.ray_fusion.hidden_channels", args.ray_hidden_channels)
     conf.put("model.ray_fusion.depth_lambda", args.ray_depth_lambda)
     conf.put("model.ray_fusion.fdk_sod", args.ray_fdk_sod)
+    if args.ring_hidden_channels < 1 or args.ring_layers < 1:
+        parser.error('--ring_hidden_channels and --ring_layers must be positive')
+    conf.put('model.ring_gnn.hidden_channels', args.ring_hidden_channels)
+    conf.put('model.ring_gnn.layers', args.ring_layers)
 
     conf.put("train.G_loss.gd1_lambda", args.gd1_lambda)
     conf.put("train.G_loss.mse_lambda_2d", args.mse_lambda_2d)

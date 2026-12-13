@@ -10,6 +10,7 @@ from models.aggregator import adafusor, localfusor, meanfusor, varfusor
 from submodel.quaternion_global_relation import QuaternionGlobalSetMixer, QuaternionWeightFusor
 from submodel.ray_shared_backprojection import RaySharedFusion
 from submodel.spade_decoder import SPADEGenerator3d
+from submodel.ring_gnn import RingGNNFusion
 
 # ---------------------------------------------------------------------------
 # dropout 相关工具
@@ -207,6 +208,7 @@ class model(nn.Module):
         self.qglobal_aggregator = None
         self.qweight_aggregator = None
         self.ray_fusion = None
+        self.ring_gnn = None
 
         if self.fusion == 'local':
             self.aggregator = localfusor(self.aggregator_conf).to(device)
@@ -239,6 +241,14 @@ class model(nn.Module):
                 feature_channels=self.aggregator_conf.latent_size,
                 geometry_channels=4,
                 activation='relu',
+            ).to(device)
+
+        if self.fusion == 'ring_gnn':
+            ring_conf = model_conf.get('ring_gnn', {})
+            self.ring_gnn = RingGNNFusion(
+                feature_channels=self.aggregator_conf.latent_size,
+                hidden_channels=int(ring_conf.get('hidden_channels', 64)),
+                layers=int(ring_conf.get('layers', 2)),
             ).to(device)
 
         '''
@@ -302,6 +312,8 @@ class model(nn.Module):
         point_chunk_size = int(os.environ.get('POINT_CHUNK_SIZE', '100000'))
         pnts_split = torch.split(points, point_chunk_size)          # 分块省显存
         h = []
+        ring_context = (self.ring_gnn.encode_context(self.encoder.latent_list[-1])
+                        if self.fusion == 'ring_gnn' else None)
         for pnts in pnts_split:
             # 原始代码：
             # with torch.autocast(device_type=xyz_world.device.type, enabled=False):
@@ -318,9 +330,9 @@ class model(nn.Module):
             need_geometry = self.fusion in (
                 'qglobal', 'parallel',
                 'qweight',
-                'ray_shared', 'ray_fdk', 'ray_depth',
+                'ray_shared', 'ray_fdk', 'ray_depth', 'ring_gnn',
             )
-            include_depth = self.fusion == 'ray_depth'
+            include_depth = self.fusion in ('ray_depth', 'ring_gnn')
             with torch.autocast(device_type=xyz_world.device.type, enabled=False):
                 query_result = self.encoder.queryfeature(
                     pnts,
@@ -353,6 +365,9 @@ class model(nn.Module):
                 h.append(
                     self.qweight_aggregator(latent, geometry)
                 )                                                     # 四元数权重 MLP 聚合
+            elif self.fusion == 'ring_gnn':
+                h.append(self.ring_gnn(latent, geometry, self.encoder.poses[:, :3],
+                                       pnts, ring_context))
             elif self.fusion in ('ray_shared', 'ray_fdk', 'ray_depth'):
                 h.append(
                     self.ray_fusion(latent, geometry)

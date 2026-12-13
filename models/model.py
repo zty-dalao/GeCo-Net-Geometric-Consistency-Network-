@@ -122,13 +122,16 @@ class model(nn.Module):
         self.projection_preprocessor = None
         custom_dwt = self.projection_name == 'sample' and any(
             projection_conf.get(k,v) != v for k,v in dict(wavelet='db4',level=1,mode='symmetric').items())
-        if encoder_arch != 'native_wavelet' and (encoder_arch == 'efficientvit_b0'
+        if encoder_arch != 'native_wavelet' and (encoder_arch in ('efficientvit_b0', 'detail_downsample')
                                                 or not restore or self.projection_name == 'none' or custom_dwt):
             from submodel.wavelet_preprocess.projection import ProjectionPreprocessor
             self.projection_preprocessor = ProjectionPreprocessor(
                 name=self.projection_name, restore_resolution=restore, **projection_conf).to(device)
             _set_conf(self.encoder_conf, 'dim_in', self.projection_preprocessor.channels)
-        if encoder_arch == 'efficientvit_b0':
+        if encoder_arch == 'detail_downsample':
+            from submodel.detail_downsample_encoder import DetailDownsampleEncoder
+            self.encoder = DetailDownsampleEncoder(self.encoder_conf).to(device)
+        elif encoder_arch == 'efficientvit_b0':
             # B0: C0 is adapted 8->16 before sampling; five scales total 256 channels.
             from submodel.efficientvit_encoder import EfficientViTB0Encoder
             if self.decoder_conf.inplanes != 256 or model_conf['aggregator'].latent_size != 256:

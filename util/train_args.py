@@ -159,7 +159,7 @@ def parse_args():
         help="disable the common component-wise normalization of [LL,LH,HL,HH]",
     )
     parser.add_argument(
-        "--encoder_arch", choices=["standard", "qtail", "native_wavelet",
+        "--encoder_arch", choices=["standard", "qtail", "native_wavelet", "detail_downsample",
                                    "efficientvit_b0", "efficientvit_b0_resize", "efficientvit_b0_native"], default=None,
         help="Encoder architecture; use efficientvit_b0 with independent wavelet/resize options",
     )

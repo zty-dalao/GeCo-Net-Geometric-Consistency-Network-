@@ -43,3 +43,12 @@ python -m submodel.ct_gaussian.run --smoke --out runs/phase1_demo
 - --save 时写入 <输出>/<变体>/<病例>/gaussians_<数量>.npz 及 recon.nii.gz。NPZ 的 xyz_vox、sigma_vox、quat_wxyz、peak_mu 可供 submodel.vgs.prepare_codebook 使用，--source 指向变体目录。记录 backend=r2，后续转码本时截断与采样网格仍有差异。
 
 
+
+## 按 Dental 划分批量拟合
+
+```bash
+python -m submodel.ct_gaussian.run --split train --limit 2 --groups 4 --only G3 --smoke --out runs/train_preview
+python -m submodel.ct_gaussian.run --split train --groups 4 --only G3 --steps 300 --save --out runs/train_g3
+```
+
+--case 与 --split 二选一。--split 支持 train、val、test，按 data/dataset_split/dental_split.json 顺序逐例独立拟合。--limit N 取前 N 例，省略时使用整个划分。批量模式每完成一个病例更新 metrics.csv 和 report.md，按 case 列区分病例。--save 保留 <输出>/<变体>/<病例>/ 目录布局。省略 --groups 时每个病例都执行实验 1–5，包含四个后端基准和 20 次独立拟合。

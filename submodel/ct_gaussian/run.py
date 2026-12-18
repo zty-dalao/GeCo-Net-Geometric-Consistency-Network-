@@ -50,11 +50,11 @@ def summary(folder,rows):
         w.writeheader()
         w.writerows(rows)
     settings=json.loads((folder/'args.json').read_text())
-    lines=['# Dental CT Gaussian fitting', '', f"{settings['case']} | {settings['gpu']} | {settings['steps']} steps per fit | smoke={settings['smoke']}", '',
+    lines=['# Dental CT Gaussian fitting', '', f"{settings['split'] or settings['case']} | {settings['gpu']} | {settings['steps']} steps per fit | smoke={settings['smoke']}", '',
            'Experiment 1 compares dense and support-matched reference errors. Experiments 2–5 evaluate the full 256³ volume. See README.md for metric definitions.', '']
     for group in sorted(set(r['group'] for r in rows)):
         fields='variant status count forward_ms backward_ms extra_mib output_rel xyz_rel scale_rel rotation_rel density_rel matched_output_rel matched_grad_max' if group==1 else 'variant status count shape init levels psnr ssim mae_mu gradient mass_error train_sec peak_mib'
-        cols=fields.split()
+        cols=['case']+fields.split()
         lines += [f'## Experiment {group}','','| '+' | '.join(cols)+' |','|'+'---|'*len(cols)]
         for row in rows:
             if row['group']==group:
@@ -66,7 +66,10 @@ def summary(folder,rows):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--data',type=Path,default=ROOT/'dataset/dental/syn_data')
-    p.add_argument('--case',default='X2334847')
+    selection=p.add_mutually_exclusive_group()
+    selection.add_argument('--case',help='one Dental ID (default X2334847)')
+    selection.add_argument('--split',choices=['train','val','test'])
+    p.add_argument('--limit',type=int,help='use first N patients of --split')
     p.add_argument('--out',type=Path,required=True)
     p.add_argument('--groups',type=int,nargs='+',choices=range(1,6),default=[1,2,3,4,5])
     p.add_argument('--steps',type=int,default=300)
@@ -88,20 +91,45 @@ def main():
         p.error('unknown variant or variant outside selected groups')
     if not 0<a.count<=256**3 or min(a.lr,a.data_range)<=0 or a.grad<0 or a.steps<(4 if 5 in a.groups else 1):
         p.error('invalid count, learning rate, range, gradient weight or steps')
-    src=sitk.ReadImage(str(a.data/a.case/'gt_volume.nii.gz'))
+    if a.limit is not None and (not a.split or a.limit<1):
+        p.error('--limit requires --split and a positive number')
+    if a.split:
+        cases=json.loads((ROOT/'data/dataset_split/dental_split.json').read_text())[a.split][:a.limit]
+    else:
+        a.case=a.case or 'X2334847'
+        cases=[a.case]
+    if not cases or len(set(cases))!=len(cases):
+        p.error('empty or duplicate case selection')
+    missing=[c for c in cases if not (a.data/c/'gt_volume.nii.gz').is_file()]
+    if missing:
+        p.error(f'missing gt_volume.nii.gz for {missing}')
+    a.out.mkdir(parents=True,exist_ok=False)
+    (a.out/'args.json').write_text(json.dumps(dict(vars(a),cases=cases,gpu=torch.cuda.get_device_name(),torch=torch.__version__),indent=2,default=str))
+    rows=[]
+    for i,case in enumerate(cases,1):
+        print(f'[{i}/{len(cases)}] {case}',flush=True)
+        run_case(a,case,rows)
+        if a.split:
+            summary(a.out,rows)
+    print((a.out/'report.md').resolve(),flush=True)
+    if any(r['status']!='ok' for r in rows):
+        raise SystemExit(1)
+
+
+def run_case(a,case,rows):
+    src=sitk.ReadImage(str(a.data/case/'gt_volume.nii.gz'))
     arr=sitk.GetArrayFromImage(src).astype(np.float32)
     if arr.shape!=(256,)*3 or not np.isfinite(arr).all() or arr.min()<0:
         raise ValueError('Expected 256^3 nonnegative Dental attenuation')
     gt=torch.from_numpy(arr).cuda()/a.data_range
-    a.out.mkdir(parents=True,exist_ok=False)
-    (a.out/'args.json').write_text(json.dumps(dict(vars(a),gpu=torch.cuda.get_device_name(),torch=torch.__version__),indent=2,default=str))
-    rows=[]
     def write(row):
+        row['case']=case
         if not all(math.isfinite(v) for v in row.values() if isinstance(v,float)):
             raise FloatingPointError(str(row))
         row.setdefault('status','ok')
         rows.append(row)
-        summary(a.out,rows)
+        if not a.split:
+            summary(a.out,rows)
         print(row,flush=True)
     if 1 in a.groups:
         torch.manual_seed(a.seed)
@@ -121,7 +149,7 @@ def main():
             g,out,report,losses=fit(gt,a,*spec,grow=variant.startswith('A'))
             if len(g)!=count:
                 raise ValueError('unexpected final count')
-            folder=a.out/variant/a.case
+            folder=a.out/variant/case
             folder.mkdir(parents=True)
             (folder/'loss.json').write_text(json.dumps(losses))
             if a.save:
@@ -132,9 +160,6 @@ def main():
             traceback.print_exc()
             write(dict(row,status='failed',error=str(exc)))
             torch.cuda.empty_cache()
-    print((a.out/'report.md').resolve(),flush=True)
-    if any(r['status']!='ok' for r in rows):
-        raise SystemExit(1)
 
 
 if __name__=='__main__':

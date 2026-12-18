@@ -9,6 +9,9 @@ submodel/*/logs/
 submodel/*/metrics/
 submodel/*/runs/
 output/
+runs/
+*.nii.gz
+*.nii
 
 # Python
 __pycache__/

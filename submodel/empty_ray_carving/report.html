@@ -1,0 +1,42 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dental · 空射线实验</title>
+<style>
+body{font:15px/1.6 system-ui,"Microsoft YaHei";margin:3vw;color:#183045;background:#f4f6fa}
+b{color:#00685d}h1{margin:.3em 0}select{font:inherit;border-radius:5px;background:white;padding:5px;margin:4px 14px 8px 6px}
+section{overflow:auto;max-height:63vh;border:1px solid #ccd6df;border-radius:8px;background:white}
+table{font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right;border-spacing:0;width:100%;font-size:14px}
+td,th{padding:8px 12px;border-bottom:1px solid #e2e7ed}th{position:sticky;top:0;background:#193850;color:white;cursor:pointer}tr:hover{background:#eef6fa}td:nth-child(5),td:nth-child(6){color:#007665;font-weight:bold}td:nth-child(7){color:#a03b19}p{max-width:1050px}small{color:#4b677e}
+</style>
+<b>DENTAL　/　验证集 10 例　/　256³ 体积</b><h1>空射线能缩小多少搜索空间？</h1>
+<p>对比排除空间、非空射线深度缩减与误删风险。点击表头排序，向右滚动查看更多指标。512² 使用原始投影，筛选任一池化方式均保留这一对照。</p>
+视角<select id="views"><option value="">全部</option><option>5</option><option>10</option><option>20</option></select>
+边长<select id="resolution"><option value="">全部</option><option>64</option><option>128</option><option>256</option><option>512</option></select>
+采样<select id="pool"><option value="">全部</option><option>max</option><option>mean</option><option>min</option><option>sample</option></select>
+投影阈值<select id="threshold"><option value="">全部</option><option>0</option><option selected>0.000001</option><option>0.00001</option><option>0.0001</option><option>0.001</option></select>
+统计<select id="stat"><option value="mean">均值</option><option value="variance">总体方差</option></select>
+<section><table><thead></thead><tbody></tbody></table></section>
+<p id="note"></p>
+<p><b>如何读表</b>　误删⁺ 以 GT &gt; 10⁻⁶ 为分母条件，其余组织指标均以 GT &gt; 0 定义。衰减损失保留全部非负 GT 数值。候选数只计穿过盒子的非空射线。空间排除按体素计，深度缩减按穿过长度计。</p>
+<small>max 最大池化 · mean 平均池化 · min 最小池化 · sample 原始像素抽样 · native 原始分辨率<br>构建耗时包括池化、射线生成和 DDA 最小值场。深度统计为各阈值共用的第二次遍历。均为 CPU 毫秒，未计读盘、GT 评价及模型推理。</small>
+<script>
+const data=/*DATA*/;
+const columns={views:'视角',resolution:'边长',pool:'采样',threshold:'阈值',excluded:'空间排除',depth_reduction:'深度缩减',error_strict:'误删⁺',attenuation_loss:'衰减损失',candidates:'候选数',carve_ms:'构建 ms',depth_ms:'深度统计 ms',empty:'全部空射线',empty_in_box:'盒内空射线',tissue_error:'误删',recall:'保留',air_removed:'背景排除',diff:'差异',iou:'IoU',rays:'射线数',hits:'入盒数',fn_strict:'FN⁺',tp:'TP',fn:'FN',fp:'FP',tn:'TN'};
+const ratios='excluded depth_reduction error_strict attenuation_loss empty empty_in_box tissue_error recall air_removed diff iou'.split(' ');
+const get=id=>document.getElementById(id).value;
+let order='views',dir=1;
+function draw(){
+ const variance=get('stat')==='variance';
+ const rows=data.filter(r=>r.case===get('stat')&&['views','resolution','pool','threshold'].every(k=>!get(k)||String(r[k])===get(k)||(k==='pool'&&r.pool==='native')));
+ rows.sort((a,b)=>dir*(order==='pool'?a.pool.localeCompare(b.pool):a[order]-b[order])||a.resolution-b.resolution||a.threshold-b.threshold);
+ function display(k,v){
+ if(['views','resolution','threshold','pool'].includes(k))return v;
+ if(ratios.includes(k)&&!variance)return (v*100).toPrecision(5)+'%';
+ return v===0?'0':Number(v.toPrecision(6)).toString()
+ }
+ document.querySelector('thead').innerHTML='<tr>'+Object.entries(columns).map(([k,n])=>'<th data-key="'+k+'">'+n+(k===order?(dir>0?' ↑':' ↓'):'')+'</th>').join('')+'</tr>';
+ document.querySelectorAll('th').forEach(el=>el.onclick=()=>{let k=el.dataset.key;dir=k===order?-dir:1;order=k;draw()});
+ document.querySelector('tbody').innerHTML=rows.map(r=>'<tr>'+Object.keys(columns).map(k=>'<td>'+display(k,r[k])+'</td>').join('')+'</tr>').join('');
+ document.getElementById('note').textContent=rows.length+' 组配置　'+(variance?'方差按原始比例、计数或毫秒计算，单位为相应单位的平方。':'比例以百分数显示，均值按患者等权计算。');
+}
+document.querySelectorAll('select').forEach(el=>el.onchange=draw);draw()
+</script></html>

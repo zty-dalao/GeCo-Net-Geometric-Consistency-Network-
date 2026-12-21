@@ -41,7 +41,8 @@ def parse_args():
             'local', 'meanmlp', 'varmlp',
             'ada', 'max', 'mean',
             'qglobal', 'parallel', 'qweight',
-            'ray_shared', 'ray_fdk', 'ray_depth', 'ring_gnn'
+            'ray_shared', 'ray_fdk', 'ray_depth', 'ring_gnn',
+            'gg_channel', 'gg_film', 'gg_dynamic'
         ],
         help="multi-view feature fusing strategy",
     )

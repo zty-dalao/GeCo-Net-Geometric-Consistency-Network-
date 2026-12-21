@@ -11,6 +11,7 @@ from submodel.quaternion_global_relation import QuaternionGlobalSetMixer, Quater
 from submodel.ray_shared_backprojection import RaySharedFusion
 from submodel.spade_decoder import SPADEGenerator3d
 from submodel.ring_gnn import RingGNNFusion
+from submodel.global_geometry import GlobalGeometryFusion
 
 # ---------------------------------------------------------------------------
 # dropout 相关工具
@@ -209,6 +210,10 @@ class model(nn.Module):
         self.qweight_aggregator = None
         self.ray_fusion = None
         self.ring_gnn = None
+        self.global_geometry = None
+        if self.fusion in GlobalGeometryFusion.modes:
+            self.global_geometry = GlobalGeometryFusion(
+                self.aggregator_conf.latent_size, self.fusion).to(device)
 
         if self.fusion == 'local':
             self.aggregator = localfusor(self.aggregator_conf).to(device)
@@ -314,6 +319,8 @@ class model(nn.Module):
         h = []
         ring_context = (self.ring_gnn.encode_context(self.encoder.latent_list[-1])
                         if self.fusion == 'ring_gnn' else None)
+        if self.global_geometry is not None:
+            context = self.global_geometry.encode_context(self.encoder.latent_list)
         for pnts in pnts_split:
             # 原始代码：
             # with torch.autocast(device_type=xyz_world.device.type, enabled=False):
@@ -332,7 +339,8 @@ class model(nn.Module):
                 'qweight',
                 'ray_shared', 'ray_fdk', 'ray_depth', 'ring_gnn',
             )
-            include_depth = self.fusion in ('ray_depth', 'ring_gnn')
+            include_depth = self.fusion in ('ray_depth', 'ring_gnn') or self.global_geometry is not None
+            need_geometry = need_geometry or include_depth
             with torch.autocast(device_type=xyz_world.device.type, enabled=False):
                 query_result = self.encoder.queryfeature(
                     pnts,
@@ -344,7 +352,9 @@ class model(nn.Module):
                 latent, geometry = query_result
             else:
                 latent = query_result
-            if self.fusion=='max':
+            if self.global_geometry is not None:
+                h.append(self.global_geometry(latent, geometry, context))
+            elif self.fusion=='max':
                 h.append(torch.max(latent, dim=0)[0])               # ② 聚合多视角特征 [C, npts]
             elif self.fusion=='mean':
                 h.append(torch.mean(latent, dim=0))                 # ② 聚合多视角特征 [C, npts]

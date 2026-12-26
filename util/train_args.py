@@ -1,6 +1,6 @@
 import os
 import argparse
-from submodel.interaction_decoder.args import add_interaction_args, configure_interaction
+from submodel.interaction_decoder.args import add_interaction_args, configure_interaction, add_schedule_args, configure_schedule
 from pyhocon import ConfigFactory
 import datetime
 from submodel.vqae_fusion.args import add_vq_arguments, configure_vq
@@ -23,6 +23,7 @@ def parse_args():
     parser.add_argument("--expnorm", action="store_false", help="Whether to use exponential projection normalization") 
     parser.add_argument("--train_scale", type=int, default=4, help="set downsampling scale manually during training stage")
     add_interaction_args(parser)
+    add_schedule_args(parser)
     parser.add_argument("--decoder_arch", choices=["standard", "spade", "interaction"], default="standard", help="decoder architecture")
     parser.add_argument("--spade_pattern", choices=["odd", "even", "all", "none"], default="odd", help="Residual Block sites using SPADE")
     parser.add_argument("--spade_last", action="store_true", help="also apply SPADE to res_blk_last BN")
@@ -193,6 +194,7 @@ def parse_args():
         conf.put("model.SRGAN.generator.scale", args.train_scale)   # 如果命令行指定了 --train_scale（且不为0），则覆盖配置文件里生成器（Generator）的上采样倍数
     conf.put("model.SRGAN.generator.arch", args.decoder_arch)
     configure_interaction(args, conf['model.SRGAN.generator'])
+    configure_schedule(args, conf['model.SRGAN.generator'], parser)
     conf.put("model.SRGAN.generator.spade_pattern", args.spade_pattern)
     conf.put("model.SRGAN.generator.spade_last", args.spade_last)
     conf.put("model.SRGAN.generator.spade_hidden", args.spade_hidden)

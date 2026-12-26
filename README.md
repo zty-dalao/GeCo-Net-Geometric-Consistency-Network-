@@ -9,6 +9,10 @@ This is the official repo of our paper **Geometry-Aware Attenuation Learning for
 
 [多尺度全局特征、几何调制与视角加权融合的实现及命令](submodel/global_geometry/README.md)
 
+## 在原始六个 ResBlock 中插入或替换交互模块
+
+保留 `--decoder_arch standard --fusion ada`，用 `--interaction_insert 3 5` 在原始 R3、R5 前插入，或用 `--interaction_replace 1 5` 替换 R1、R5。允许不同位置混用，不传位置时保持原基线。详见[调度规则、共享参数、训练与评估命令](submodel/interaction_block/README.md)。
+
 ## 可配置的交互式 Decoder
 
 使用 `--decoder_arch interaction --fusion identity` 可以直接把 Encoder 的逐视角特征送入 Decoder。以 5 视角为例，每个体素保留 5 个 256 维方向观测，另有一个初始为零的 256 维本位特征。每轮先处理方向和射线消息，再更新本位特征与三维邻域。最终输出单通道衰减体。

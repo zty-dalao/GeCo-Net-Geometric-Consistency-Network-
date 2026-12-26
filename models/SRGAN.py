@@ -1,5 +1,6 @@
 # 3D pytorch implementation of SRGAN, only generator part
 import torch.nn as nn
+from submodel.interaction_block.schedule import InteractionSchedule, positions
 import math
 import torch.nn.functional as F
 
@@ -51,7 +52,11 @@ class generator(nn.Module):
             self.act,
         )
         # # residual block
-        self.res_blk_list = nn.ModuleList(self.make_res_blk() for _ in range(self.res_blk_num))
+        insert, replace = positions(conf)
+        self.interaction_slots = insert | replace
+        # Preserve checkpoint indices of all surviving convolutions.
+        self.res_blk_list = nn.ModuleList(
+            None if i in replace else self.make_res_blk() for i in range(1, self.res_blk_num + 1))
         self.res_blk_last = nn.Sequential(
             nn.Conv3d(self.inplanes, self.inplanes, kernel_size=3, stride=1, padding=1, ),
             self.norm(self.inplanes),
@@ -71,6 +76,8 @@ class generator(nn.Module):
             nn.Conv3d(channel_out, 1, kernel_size=3, stride=1, padding=1, ),
         )
 
+        self.schedule = InteractionSchedule(conf, self.interaction_slots) if self.interaction_slots else None
+
     def make_res_blk(self,):
         res_blk = nn.Sequential(
             nn.Conv3d(self.inplanes, self.inplanes, kernel_size=3, stride=1, padding=1, ),
@@ -84,21 +91,22 @@ class generator(nn.Module):
         )
         return res_blk
 
-    def forward(self,x, feature_modifier=None, after_block=2):
+    def forward(self,x, feature_modifier=None, after_block=2, observations=None):
         # input stage
         x = self.in_blk(x)
 
         # residual stage
         final_residual = x
-        residual = x
         for i, blk in enumerate(self.res_blk_list):
-            x = self.res_blk_list[i](x)
-            x = x + residual
-            x = self.act(x)
+            if i + 1 in self.interaction_slots:
+                if not observations:
+                    raise ValueError('scheduled interaction requires per-view observations')
+                x = self.schedule(i + 1, x, observations)
+            if blk is not None:
+                x = self.act(blk(x) + x)
             # 可选冻结码本残差修正；放在已有块之后，不增加/重排原有块。
             if feature_modifier is not None and i + 1 == after_block:
                 x = feature_modifier(x)
-            residual = x
         x = self.res_blk_last(x)
         x = x + final_residual
         x = self.act(x)

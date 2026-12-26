@@ -163,6 +163,10 @@ class model(nn.Module):
                     q_blocktype=self.encoder_conf.get('q_blocktype', 3),
                 ).to(device)
         decoder_arch = self.decoder_conf.get('arch', 'standard')
+        self.scheduled = bool(self.decoder_conf.get('interaction_insert', []) or
+                              self.decoder_conf.get('interaction_replace', []))
+        if self.scheduled and decoder_arch != 'standard':
+            raise ValueError('interaction positions require --decoder_arch standard')
         self.native_encoder_config = getattr(self.encoder, 'native_config', {})
         if self.projection_preprocessor is not None:
             self.native_encoder_config = dict(encoder=self.native_encoder_config or
@@ -328,6 +332,10 @@ class model(nn.Module):
         point_chunk_size = int(os.environ.get('POINT_CHUNK_SIZE', '100000'))
         pnts_split = torch.split(points, point_chunk_size)          # 分块省显存
         h = []
+        if self.scheduled:
+            observations = []
+            sources = self.encoder.poses[:, :3].float()
+            order = torch.atan2(sources[:, 1], sources[:, 0]).argsort()
         ring_context = (self.ring_gnn.encode_context(self.encoder.latent_list[-1])
                         if self.fusion == 'ring_gnn' else None)
         context = (self.global_geometry.encode_context(self.encoder.latent_list)
@@ -354,7 +362,8 @@ class model(nn.Module):
                 'qweight',
                 'ray_shared', 'ray_fdk', 'ray_depth', 'ring_gnn',
             )
-            include_depth = self.fusion in ('ray_depth', 'ring_gnn') or self.global_geometry is not None
+            fusion_depth = self.fusion in ('ray_depth', 'ring_gnn') or self.global_geometry is not None
+            include_depth = fusion_depth or self.scheduled
             need_geometry = need_geometry or include_depth
             with torch.autocast(device_type=xyz_world.device.type, enabled=False):
                 query_result = self.encoder.queryfeature(
@@ -365,6 +374,13 @@ class model(nn.Module):
 
             if need_geometry:
                 latent, geometry = query_result
+                if self.scheduled:
+                    direction = torch.nn.functional.normalize(
+                        pnts.float()[None] - sources[:, None], dim=-1)
+                    geom = torch.cat((geometry.transpose(1, 2).float(), direction), dim=-1)
+                    observations.append((latent.transpose(1, 2)[order], geom[order]))
+                    if not fusion_depth:
+                        geometry = geometry[:, :4]
             else:
                 latent = query_result
             if self.global_geometry is not None:
@@ -404,7 +420,11 @@ class model(nn.Module):
         h = self.dropout_latent(h)                                  # 正则化：多视角聚合后的逐点特征 [C, N]
         outputs = h.reshape(1,-1,x,y,z)                             # ③ 低分辨率特征体积 [1, C, X/4, Y/4, Z/4]
         outputs = self.dropout_volume(outputs)                      # 正则化：送入 3D 解码器的特征体
-        if self.vq_fusion is None:
+        if self.scheduled:
+            outputs = self.decoder(outputs, observations=observations,
+                                   feature_modifier=self.vq_fusion,
+                                   after_block=self.vq_fusion.after_block if self.vq_fusion else None)
+        elif self.vq_fusion is None:
             outputs = self.decoder(outputs)
         else:
             outputs = self.decoder(outputs, feature_modifier=self.vq_fusion,

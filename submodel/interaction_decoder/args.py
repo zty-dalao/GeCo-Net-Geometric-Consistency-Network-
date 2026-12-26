@@ -21,6 +21,28 @@ def add_interaction_args(parser):
                        help='BatchNorm3d after each interaction and first recovery block')
 
 
+def add_schedule_args(parser):
+    group = parser.add_argument_group('standard decoder interaction slots')
+    group.add_argument('--interaction_insert', nargs='+', type=positive, default=[],
+                       help='insert before the listed original ResBlocks (1-based)')
+    group.add_argument('--interaction_replace', nargs='+', type=positive, default=[],
+                       help='replace the listed original ResBlocks (1-based)')
+    group.add_argument('--interaction_share', action=argparse.BooleanOptionalAction, default=True)
+    group.add_argument('--interaction_init_scale', type=float, default=0.001)
+    group.add_argument('--interaction_norm', choices=('none', 'batch', 'group'), default='none')
+
+
+def configure_schedule(args, generator, parser):
+    from submodel.interaction_block.schedule import positions
+    for name in ('interaction_insert', 'interaction_replace', 'interaction_share',
+                 'interaction_init_scale', 'interaction_norm'):
+        generator.put(name, getattr(args, name))
+    try:
+        positions(generator)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+
 def configure_interaction(args, generator):
     for name in ('ray_side', 'interaction_blocks', 'spatial_hidden_channels',
                  'message_channels', 'ray_channels', 'direction_mode', 'block_bn'):

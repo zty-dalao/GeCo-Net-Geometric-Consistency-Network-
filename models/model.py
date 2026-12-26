@@ -12,6 +12,7 @@ from submodel.ray_shared_backprojection import RaySharedFusion
 from submodel.spade_decoder import SPADEGenerator3d
 from submodel.ring_gnn import RingGNNFusion
 from submodel.global_geometry import GlobalGeometryFusion
+from submodel.interaction_decoder import InteractionDecoder
 
 # ---------------------------------------------------------------------------
 # dropout 相关工具
@@ -167,8 +168,18 @@ class model(nn.Module):
             self.native_encoder_config = dict(encoder=self.native_encoder_config or
                 dict(arch=encoder_arch,dim_in=self.encoder_conf.dim_in),
                 projection=self.projection_preprocessor.config, version=2)
-        self.decoder = (SPADEGenerator3d(self.decoder_conf)
-                        if decoder_arch == 'spade' else generator(self.decoder_conf)).to(device)
+        self.interaction = decoder_arch == 'interaction'
+        if self.fusion == 'identity' and not self.interaction:
+            raise ValueError('--fusion identity requires --decoder_arch interaction')
+        if self.interaction:
+            if self.fusion not in (*GlobalGeometryFusion.modes, 'identity'):
+                raise ValueError('interaction requires --fusion identity, gg_channel, gg_film or gg_dynamic')
+            if model_conf.get('vq_fusion.enabled', False):
+                raise ValueError('interaction has no VQ residual block insertion point')
+            self.decoder = InteractionDecoder(self.decoder_conf).to(device)
+        else:
+            self.decoder = (SPADEGenerator3d(self.decoder_conf)
+                            if decoder_arch == 'spade' else generator(self.decoder_conf)).to(device)
 
         # 冻结 VQ-AE 码本支路：默认关闭，原层名称及旧 checkpoint 键不变。
         self.vq_config = dict(model_conf.get('vq_fusion', {}))
@@ -213,7 +224,7 @@ class model(nn.Module):
         self.global_geometry = None
         if self.fusion in GlobalGeometryFusion.modes:
             self.global_geometry = GlobalGeometryFusion(
-                self.aggregator_conf.latent_size, self.fusion).to(device)
+                self.aggregator_conf.latent_size, self.fusion, keep_views=self.interaction).to(device)
 
         if self.fusion == 'local':
             self.aggregator = localfusor(self.aggregator_conf).to(device)
@@ -319,8 +330,12 @@ class model(nn.Module):
         h = []
         ring_context = (self.ring_gnn.encode_context(self.encoder.latent_list[-1])
                         if self.fusion == 'ring_gnn' else None)
-        if self.global_geometry is not None:
-            context = self.global_geometry.encode_context(self.encoder.latent_list)
+        context = (self.global_geometry.encode_context(self.encoder.latent_list)
+                   if self.global_geometry is not None else None)
+        if self.interaction:
+            outputs = self.decoder(self.encoder, self.global_geometry, context, xyz_world,
+                                   point_chunk_size, self.dropout_latent, self.dropout_volume)
+            return self.last_layer_act(outputs[0, 0].transpose(0, 2)).float()
         for pnts in pnts_split:
             # 原始代码：
             # with torch.autocast(device_type=xyz_world.device.type, enabled=False):

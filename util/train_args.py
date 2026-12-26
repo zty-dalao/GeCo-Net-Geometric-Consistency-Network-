@@ -1,5 +1,6 @@
 import os
 import argparse
+from submodel.interaction_decoder.args import add_interaction_args, configure_interaction
 from pyhocon import ConfigFactory
 import datetime
 from submodel.vqae_fusion.args import add_vq_arguments, configure_vq
@@ -21,7 +22,8 @@ def parse_args():
     parser.add_argument("--angle_sampling", type=str, default="uniform", help="angle sampling strategy | uniform | random")
     parser.add_argument("--expnorm", action="store_false", help="Whether to use exponential projection normalization") 
     parser.add_argument("--train_scale", type=int, default=4, help="set downsampling scale manually during training stage")
-    parser.add_argument("--decoder_arch", choices=["standard", "spade"], default="standard", help="decoder architecture")
+    add_interaction_args(parser)
+    parser.add_argument("--decoder_arch", choices=["standard", "spade", "interaction"], default="standard", help="decoder architecture")
     parser.add_argument("--spade_pattern", choices=["odd", "even", "all", "none"], default="odd", help="Residual Block sites using SPADE")
     parser.add_argument("--spade_last", action="store_true", help="also apply SPADE to res_blk_last BN")
     parser.add_argument("--spade_hidden", type=int, default=16, help="shared SPADE condition hidden channels")
@@ -42,7 +44,7 @@ def parse_args():
             'ada', 'max', 'mean',
             'qglobal', 'parallel', 'qweight',
             'ray_shared', 'ray_fdk', 'ray_depth', 'ring_gnn',
-            'gg_channel', 'gg_film', 'gg_dynamic'
+            'gg_channel', 'gg_film', 'gg_dynamic', 'identity'
         ],
         help="multi-view feature fusing strategy",
     )
@@ -190,6 +192,7 @@ def parse_args():
     if args.train_scale!=0:
         conf.put("model.SRGAN.generator.scale", args.train_scale)   # 如果命令行指定了 --train_scale（且不为0），则覆盖配置文件里生成器（Generator）的上采样倍数
     conf.put("model.SRGAN.generator.arch", args.decoder_arch)
+    configure_interaction(args, conf['model.SRGAN.generator'])
     conf.put("model.SRGAN.generator.spade_pattern", args.spade_pattern)
     conf.put("model.SRGAN.generator.spade_last", args.spade_last)
     conf.put("model.SRGAN.generator.spade_hidden", args.spade_hidden)
@@ -257,6 +260,7 @@ def parse_args():
                      'factor: ', str(conf['render.factor']), '\n' ,
                      'scale: ' , str(conf['model.SRGAN.generator.scale']) , '\n',
                      'fusion: ', str(conf['model.fusion']), '\n',
+                     'decoder: ', str(dict(conf['model.SRGAN.generator'])), '\n',
                      'inplanes: ' , str(conf['model.SRGAN.generator.inplanes']) , '\n' ,
                      'mse_lambda_2d: ', str(conf['train.G_loss.mse_lambda_2d']), '\n',
                      'mse_lambda_3d: ', str(conf['train.G_loss.mse_lambda_3d']), '\n',

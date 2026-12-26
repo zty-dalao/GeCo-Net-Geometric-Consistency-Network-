@@ -9,6 +9,47 @@ This is the official repo of our paper **Geometry-Aware Attenuation Learning for
 
 [多尺度全局特征、几何调制与视角加权融合的实现及命令](submodel/global_geometry/README.md)
 
+## 可配置的交互式 Decoder
+
+使用 `--decoder_arch interaction --fusion identity` 可以直接把 Encoder 的逐视角特征送入 Decoder。以 5 视角为例，每个体素保留 5 个 256 维方向观测，另有一个初始为零的 256 维本位特征。每轮先处理方向和射线消息，再更新本位特征与三维邻域。最终输出单通道衰减体。
+
+若要加入全局调制和前置几何门控，将 `identity` 换成 `gg_film`、`gg_channel` 或 `gg_dynamic`。原有 `ada` 会提前合并视角，无法与这个 Decoder 搭配。
+
+| 参数 | 默认值 | 作用 |
+|---|---|---|
+| `--interaction_blocks` | 2 | 低分辨率交互轮数，每轮均有射线交互 |
+| `--spatial_hidden_channels` | 128 | 每轮 3D 残差瓶颈的中间宽度 |
+| `--message_channels` | 256 | 方向消息、角度调制和本位注意力的宽度 |
+| `--ray_channels` | 256 | 每个视角的射线消息平面通道数 |
+| `--ray_side` | 64 | 射线消息平面边长 |
+| `--direction_mode` | `graph` | `graph` 用几何边权，`attention` 用带几何偏置的自注意力，`none` 只关闭方向间直接交互 |
+| `--block_bn` / `--no-block_bn` | 开启 | 在各交互块和第一级上采样块后加 BatchNorm3d。最终单通道输出不加 BN |
+
+### 5 视角快速验证与训练
+
+在仓库根目录用 PowerShell 运行。冒烟测试使用合成数据。训练与评估示例共用同一组参数，评估前需已有对应的训练权重。
+
+```powershell
+conda activate deeplearning
+$env:POINT_CHUNK_SIZE = "8192"
+python -m submodel.interaction_decoder.smoke --fusion identity --size 64
+
+$common = @(
+  "--name", "dental_5v_identity_interaction_bn",
+  "--datadir", "./dataset/dental/syn_data", "--datatype", "dental",
+  "--encoder_arch", "standard", "--wavelet_transform_module_name", "none",
+  "--decoder_arch", "interaction", "--fusion", "identity",
+  "--interaction_blocks", "2", "--spatial_hidden_channels", "128",
+  "--message_channels", "256", "--ray_channels", "256", "--ray_side", "64",
+  "--direction_mode", "graph", "--block_bn", "--train_scale", "4",
+  "--nviews", "5", "--start", "0", "--end", "360", "--angle_sampling", "uniform"
+)
+python -u train.py @common --epochs 100 --is_train
+python -u evaluate.py @common --eval_scale 4
+```
+
+加载旧版未加块后 BN 的交互式 Decoder 权重时，换用 `--no-block_bn` 并匹配原来的通道数和融合模式。详见[交互式 Decoder 的数据流、形状、测试结果和显存说明](submodel/interaction_decoder/README.md)。
+
 ## Updated Feature
 - **[2024-10-24]** Debugging. We have provided a `if_intersect` function in `models/render.py` that decides whether X-rays intersect with bbx. No more bugs for no intersection in `ray_AABB` function.
 - **[2024-10-21]** We have provided a new `angle2vec` function in `models/render.py` that incorporates both `PrimaryAngle` and `SecondaryAngle`, which are commonly used in real-world CBCT scanning system. You may refer to [DICOM Geometry](https://dicom.innolitics.com/ciods/x-ray-angiographic-image/xa-positioner/00181510) for more details about these two angles. And in our paper (DRR simulation for simulated datasets), we only consider about `PrimaryAngle` (rotation angle in our paper), assuming `SecondaryAngle` is set to zero by default. `SecondaryAngle` could also be applied for [Computed Laminography](https://iopscience.iop.org/article/10.1088/1361-6501/aafcae) (CL) imaging as discussed in issue [#2](https://github.com/ShanghaiTech-IMPACT/Geometry-Aware-Attenuation-Learning-for-Sparse-View-CBCT-Reconstruction/issues/2), just setting `SecondaryAngle` as the oblique alpha angle.

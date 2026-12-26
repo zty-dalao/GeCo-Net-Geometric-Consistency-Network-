@@ -1,5 +1,6 @@
 import os
 import argparse
+from submodel.interaction_decoder.args import add_interaction_args, configure_interaction
 from pyhocon import ConfigFactory
 import datetime
 from submodel.vqae_fusion.args import add_vq_arguments, configure_vq
@@ -29,7 +30,8 @@ def parse_args():
     parser.add_argument("--logs_path", type=str, default="evaluate/logs", help="logs output directory",)
     parser.add_argument("--checkpoints_path",type=str,default="train/checkpoints",help="checkpoints resume directory",)
     parser.add_argument("--train_scale", type=int, default=4, help="set downsampling scale manually during training stage")
-    parser.add_argument("--decoder_arch", choices=["standard", "spade"], default="standard", help="decoder architecture")
+    add_interaction_args(parser)
+    parser.add_argument("--decoder_arch", choices=["standard", "spade", "interaction"], default="standard", help="decoder architecture")
     parser.add_argument("--spade_pattern", choices=["odd", "even", "all", "none"], default="odd", help="Residual Block sites using SPADE")
     parser.add_argument("--spade_last", action="store_true", help="also apply SPADE to res_blk_last BN")
     parser.add_argument("--spade_hidden", type=int, default=16, help="shared SPADE condition hidden channels")
@@ -84,6 +86,7 @@ def parse_args():
     if args.train_scale!=0:
         conf.put("model.SRGAN.generator.scale", args.train_scale)
     conf.put("model.SRGAN.generator.arch", args.decoder_arch)
+    configure_interaction(args, conf['model.SRGAN.generator'])
     conf.put("model.SRGAN.generator.spade_pattern", args.spade_pattern)
     conf.put("model.SRGAN.generator.spade_last", args.spade_last)
     conf.put("model.SRGAN.generator.spade_hidden", args.spade_hidden)
@@ -120,6 +123,7 @@ def parse_args():
                      'scale: ' , str(conf['model.SRGAN.generator.scale']) , '\n',
                      'inplanes: ' , str(conf['model.SRGAN.generator.inplanes']) , '\n' ,
                       'fusion strategy: ' , conf['model.fusion'] , '\n',
+                      'decoder: ', str(dict(conf['model.SRGAN.generator'])), '\n',
                       'wavelet_transform_module_name: ', args.wavelet_transform_module_name, '\n',
                       'dropout: ', str(args.dropout), '\n',
                       'dropout_where: ', args.dropout_where, '\n',

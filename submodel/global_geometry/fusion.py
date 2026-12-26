@@ -7,7 +7,7 @@ from torch import nn
 class GlobalGeometryFusion(nn.Module):
     modes = ('gg_channel', 'gg_film', 'gg_dynamic')
 
-    def __init__(self, channels, mode, rank=32):
+    def __init__(self, channels, mode, rank=32, keep_views=False):
         super().__init__()
         if mode not in self.modes:
             raise ValueError(mode)
@@ -26,7 +26,7 @@ class GlobalGeometryFusion(nn.Module):
         self.geo = nn.Sequential(nn.Conv1d(5, 32, 1), nn.SiLU(), nn.Conv1d(32, 32, 1))
         self.joint = nn.Sequential(nn.Conv1d(channels + 32, 64, 1), nn.SiLU())
         self.gate = nn.Conv1d(64, channels, 1)
-        self.score = nn.Conv1d(64, 1, 1)
+        self.score = None if keep_views else nn.Conv1d(64, 1, 1)
         nn.init.zeros_(self.gate.weight)
         nn.init.zeros_(self.gate.bias)
 
@@ -49,6 +49,8 @@ class GlobalGeometryFusion(nn.Module):
         joint = self.joint(torch.cat((x, self.geo(geometry)), dim=1))
         features = x * (1 + self.gate(joint).tanh())
         valid = (geometry[:, :2].abs() <= 1).all(dim=1, keepdim=True)
+        if self.score is None:
+            return features.masked_fill(~valid, 0)
         logits = self.score(joint).float().masked_fill(~valid, -1e9)
         # A finite sentinel keeps all-invalid softmax finite; zero those views.
         weights = logits.softmax(dim=0).masked_fill(~valid, 0)

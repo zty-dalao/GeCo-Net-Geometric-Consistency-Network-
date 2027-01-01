@@ -29,6 +29,9 @@ class generator(nn.Module):
         self.scale = conf.scale
         self.inplanes = conf.inplanes
         self.res_blk_num = conf.res_blk_num
+        self.res_hidden_channels = conf.get('res_hidden_channels', self.inplanes)
+        if not isinstance(self.res_hidden_channels, int) or self.res_hidden_channels < 1:
+            raise ValueError('res_hidden_channels must be a positive integer')
         self.up_blk_num = int(math.log2(self.scale))
         self.activation = conf.activation
         self.normalization = conf.normalization
@@ -78,12 +81,13 @@ class generator(nn.Module):
 
         self.schedule = InteractionSchedule(conf, self.interaction_slots) if self.interaction_slots else None
 
-    def make_res_blk(self,):
+    def make_res_blk(self):
+        hidden = self.res_hidden_channels
         res_blk = nn.Sequential(
-            nn.Conv3d(self.inplanes, self.inplanes, kernel_size=3, stride=1, padding=1, ),
-            self.norm(self.inplanes),
+            nn.Conv3d(self.inplanes, hidden, kernel_size=3, padding=1),
+            self.norm(hidden),
             self.act,
-            nn.Conv3d(self.inplanes, self.inplanes, kernel_size=3, stride=1, padding=1, ),
+            nn.Conv3d(hidden, self.inplanes, kernel_size=3, padding=1),
             self.norm(self.inplanes),
             # 放在残差块第二次 norm 之后（等价于 drop 在加回 shortcut 之前）；
             # dropout_p=0 时是 nn.Identity，输出与改动前完全一致。

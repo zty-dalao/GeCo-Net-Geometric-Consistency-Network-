@@ -9,7 +9,26 @@ This is the official repo of our paper **Geometry-Aware Attenuation Learning for
 
 [多尺度全局特征、几何调制与视角加权融合的实现及命令](submodel/global_geometry/README.md)
 
-## 在原始六个 ResBlock 中插入或替换交互模块
+## 调整标准 Decoder 的 ResBlock 深度与隐藏通道
+
+训练和评估都可用 `--res_blk_num` 覆盖配置中的块数，用 `--res_hidden_channels` 设置两层 3×3×3 卷积之间的通道数。仅适用于 `--decoder_arch standard`。省略参数时读取 `model.SRGAN.generator` 的对应配置，未配置隐藏宽度时沿用 `inplanes`（当前为 256）。当前 `conf/train.conf` 配置为 5 块，以下命令显式使用 6 块。
+
+每块的残差分支为 256 → 192 → 256，第一层卷积后接 BN 和 GELU，第二层后接 BN 和 Dropout3d，再加回 256 通道的输入并激活。空间大小不变，Aggregate、交互模块和上采样接口保持不变。6 块的卷积核参数从 21.23 M 减少到 15.93 M。
+
+```bash
+POINT_CHUNK_SIZE=8192 python -u train.py \
+  --name dental_no_wavelet_5view_gg_film_drop_0_1_all_r6_h192 \
+  --datadir ./dataset/dental/syn_data --datatype dental \
+  --encoder_arch standard --wavelet_transform_module_name none \
+  --decoder_arch standard --res_blk_num 6 --res_hidden_channels 192 \
+  --fusion gg_film --dropout 0.1 --dropout_where all \
+  --train_scale 4 --start 0 --end 360 --nviews 5 --angle_sampling uniform \
+  --epochs 200 --is_train
+```
+
+评估和续训时使用与权重匹配的块数和隐藏宽度。旧的 6 块全宽模型使用 `--res_blk_num 6 --res_hidden_channels 256`。独立交互 Decoder 的 `--spatial_hidden_channels` 不控制此处的宽度。
+
+## 在标准 ResBlock 中插入或替换交互模块
 
 保留 `--decoder_arch standard --fusion ada`，用 `--interaction_insert 3 5` 在原始 R3、R5 前插入，或用 `--interaction_replace 1 5` 替换 R1、R5。允许不同位置混用，不传位置时保持原基线。详见[调度规则、共享参数、训练与评估命令](submodel/interaction_block/README.md)。
 

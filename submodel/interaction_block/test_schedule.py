@@ -20,6 +20,7 @@ def config(insert=(), replace=(), share=True):
     c.put('encoder.dim_in', 1)
     g = c['SRGAN.generator']
     g.put('arch', 'standard')
+    g.put('res_blk_num', 6)
     g.put('interaction_insert', list(insert))
     g.put('interaction_replace', list(replace))
     g.put('interaction_share', share)
@@ -48,6 +49,26 @@ class ScheduleTest(unittest.TestCase):
         for ins, rep in [([1], [1]), ([2,2], []), ([], [7]), ([0], [])]:
             with self.assertRaises(ValueError):
                 positions(config(ins, rep)['SRGAN.generator'])
+
+    def test_narrow_resblocks_gg_film(self):
+        c = config()
+        c.put('fusion', 'gg_film')
+        c.put('dropout', 0.1)
+        c.put('dropout_where', 'all')
+        c.put('SRGAN.generator.res_hidden_channels', 192)
+        net = model(c, device=self.device).train()
+        self.assertEqual(len(net.decoder.res_blk_list), 6)
+        for block in net.decoder.res_blk_list:
+            self.assertEqual(block[0].weight.shape, (192, 256, 3, 3, 3))
+            self.assertEqual(block[3].weight.shape, (256, 192, 3, 3, 3))
+        out = self.predict(net)
+        self.assertEqual(out.shape, (32, 32, 32))
+        self.assertTrue(torch.isfinite(out).all())
+        out.square().mean().backward()
+        for block in net.decoder.res_blk_list:
+            for conv in (block[0], block[3]):
+                grad = conv.weight.grad
+                self.assertTrue(torch.isfinite(grad).all() and grad.abs().max() > 0)
 
     @torch.no_grad()
     def test_zero_insert_matches_baseline(self):

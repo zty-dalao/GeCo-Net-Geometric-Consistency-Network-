@@ -22,6 +22,10 @@ def add_interaction_args(parser):
 
 
 def add_schedule_args(parser):
+    residual = parser.add_argument_group('standard decoder ResBlocks')
+    residual.add_argument('--res_blk_num', type=positive, help='override ResBlock count from config')
+    residual.add_argument('--res_hidden_channels', type=positive,
+                          help='channels between the two 3D convolutions (default: inplanes)')
     group = parser.add_argument_group('standard decoder interaction slots')
     group.add_argument('--interaction_insert', nargs='+', type=positive, default=[],
                        help='insert before the listed original ResBlocks (1-based)')
@@ -34,6 +38,14 @@ def add_schedule_args(parser):
 
 def configure_schedule(args, generator, parser):
     from submodel.interaction_block.schedule import positions
+    for name in ('res_blk_num', 'res_hidden_channels'):
+        value = getattr(args, name, None)
+        if value is not None:
+            if generator.arch != 'standard':
+                parser.error(f'--{name} requires --decoder_arch standard')
+            generator.put(name, value)
+    if generator.arch == 'standard' and 'res_hidden_channels' not in generator:
+        generator.put('res_hidden_channels', generator.inplanes)
     for name in ('interaction_insert', 'interaction_replace', 'interaction_share',
                  'interaction_init_scale', 'interaction_norm'):
         generator.put(name, getattr(args, name))
